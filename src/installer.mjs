@@ -1,0 +1,427 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ensureDir, ensureGitExclude, resolveRepoInfo, toCommandPath } from './paths.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PACKAGE_ROOT = path.resolve(__dirname, '..');
+const BRIDGE_BIN = path.join(PACKAGE_ROOT, 'bin', 'bridge.mjs');
+const TEMPLATES_DIR = path.join(PACKAGE_ROOT, 'templates');
+
+const PLUGIN_NAME = 'agy-claude-bridge';
+const CLAUDE_MD_BEGIN = '<!-- BEGIN AGY-CLAUDE-BRIDGE -->';
+const CLAUDE_MD_END = '<!-- END AGY-CLAUDE-BRIDGE -->';
+
+function loadTemplate(name) {
+  return fs.readFileSync(path.join(TEMPLATES_DIR, name), 'utf8');
+}
+
+function buildHookCommand(engine, event, bridgeBin = BRIDGE_BIN) {
+  const cmdBin = toCommandPath(bridgeBin);
+  return `node "${cmdBin}" hook --engine ${engine} --event ${event}`;
+}
+
+function buildAntigravityHooksJson(bridgeBin = BRIDGE_BIN) {
+  return {
+    [PLUGIN_NAME]: {
+      SessionStart: [
+        {
+          type: 'command',
+          command: buildHookCommand('antigravity', 'SessionStart', bridgeBin),
+          timeout: 10,
+        },
+      ],
+      PreInvocation: [
+        {
+          type: 'command',
+          command: buildHookCommand('antigravity', 'PreInvocation', bridgeBin),
+          timeout: 10,
+        },
+      ],
+      PreToolUse: [
+        {
+          matcher: 'edit_file|write_file|.*replace.*file.*',
+          hooks: [
+            {
+              type: 'command',
+              command: buildHookCommand('antigravity', 'PreToolUse', bridgeBin),
+              timeout: 10,
+            },
+          ],
+        },
+      ],
+      Stop: [
+        {
+          type: 'command',
+          command: buildHookCommand('antigravity', 'Stop', bridgeBin),
+          timeout: 10,
+        },
+      ],
+    },
+  };
+}
+
+function buildClaudeHookEntries(bridgeBin = BRIDGE_BIN) {
+  return {
+    SessionStart: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: buildHookCommand('claude', 'SessionStart', bridgeBin),
+            timeout: 10,
+          },
+        ],
+      },
+    ],
+    UserPromptSubmit: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: buildHookCommand('claude', 'UserPromptSubmit', bridgeBin),
+            timeout: 10,
+          },
+        ],
+      },
+    ],
+    PreToolUse: [
+      {
+        matcher: 'Edit|Write|MultiEdit|NotebookEdit',
+        hooks: [
+          {
+            type: 'command',
+            command: buildHookCommand('claude', 'PreToolUse', bridgeBin),
+            timeout: 10,
+          },
+        ],
+      },
+    ],
+    PostToolUse: [
+      {
+        matcher: '*',
+        hooks: [
+          {
+            type: 'command',
+            command: buildHookCommand('claude', 'PostToolUse', bridgeBin),
+            timeout: 10,
+          },
+        ],
+      },
+    ],
+    Stop: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: buildHookCommand('claude', 'Stop', bridgeBin),
+            timeout: 10,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function readJsonSafe(filePath, fallback = {}) {
+  if (!fs.existsSync(filePath)) return fallback;
+  const raw = fs.readFileSync(filePath, 'utf8').trim();
+  if (!raw) return fallback;
+  return JSON.parse(raw);
+}
+
+function writeJsonPretty(filePath, data, { backup = false } = {}) {
+  ensureDir(path.dirname(filePath));
+  if (backup && fs.existsSync(filePath)) {
+    const bak = `${filePath}.bak`;
+    if (!fs.existsSync(bak)) {
+      fs.copyFileSync(filePath, bak);
+    }
+  }
+  fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+function mergeClaudeSettings(settingsPath, bridgeBin, { backup = false } = {}) {
+  const settings = readJsonSafe(settingsPath, {});
+  if (!settings.hooks || typeof settings.hooks !== 'object') {
+    settings.hooks = {};
+  }
+  const desired = buildClaudeHookEntries(bridgeBin);
+  const marker = 'hook --engine claude';
+
+  for (const [eventName, entries] of Object.entries(desired)) {
+    const existing = Array.isArray(settings.hooks[eventName]) ? settings.hooks[eventName] : [];
+    const filtered = existing.filter((group) => {
+      const hooks = Array.isArray(group?.hooks) ? group.hooks : [];
+      return !hooks.some((h) => typeof h?.command === 'string' && h.command.includes(marker));
+    });
+    settings.hooks[eventName] = [...filtered, ...entries];
+  }
+
+  writeJsonPretty(settingsPath, settings, { backup });
+}
+
+function stripClaudeHooks(settingsPath) {
+  if (!fs.existsSync(settingsPath)) return false;
+  const settings = readJsonSafe(settingsPath, {});
+  if (!settings.hooks || typeof settings.hooks !== 'object') return false;
+  const marker = 'hook --engine claude';
+  let changed = false;
+
+  for (const eventName of Object.keys(settings.hooks)) {
+    const existing = Array.isArray(settings.hooks[eventName]) ? settings.hooks[eventName] : [];
+    const filtered = existing.filter((group) => {
+      const hooks = Array.isArray(group?.hooks) ? group.hooks : [];
+      return !hooks.some((h) => typeof h?.command === 'string' && h.command.includes(marker));
+    });
+    if (filtered.length !== existing.length) {
+      changed = true;
+      if (filtered.length === 0) delete settings.hooks[eventName];
+      else settings.hooks[eventName] = filtered;
+    }
+  }
+  if (Object.keys(settings.hooks).length === 0) {
+    delete settings.hooks;
+  }
+  if (changed) {
+    writeJsonPretty(settingsPath, settings);
+  }
+  return changed;
+}
+
+function mergeMcpJson(mcpJsonPath, bridgeBin, { backup = false } = {}) {
+  const doc = readJsonSafe(mcpJsonPath, {});
+  if (!doc.mcpServers || typeof doc.mcpServers !== 'object') {
+    doc.mcpServers = {};
+  }
+  doc.mcpServers[PLUGIN_NAME] = {
+    command: 'node',
+    args: [toCommandPath(bridgeBin), 'mcp', '--engine', 'claude'],
+  };
+  writeJsonPretty(mcpJsonPath, doc, { backup });
+}
+
+function writeAntigravityPlugin(pluginDir, bridgeBin, ruleText, skillText) {
+  ensureDir(path.join(pluginDir, 'rules'));
+  ensureDir(path.join(pluginDir, 'skills', 'bridge-collab'));
+
+  writeJsonPretty(path.join(pluginDir, 'plugin.json'), {
+    name: PLUGIN_NAME,
+    displayName: 'Nexus Bridge (Antigravity <-> Claude Code)',
+    version: '1.0.0',
+    description: 'High-efficiency bidirectional MCP bridge, reactive hook injector, and file-lease guard connecting Antigravity and Claude Code on local repositories.',
+  });
+
+  writeJsonPretty(path.join(pluginDir, 'mcp_config.json'), {
+    mcpServers: {
+      [PLUGIN_NAME]: {
+        command: 'node',
+        args: [toCommandPath(bridgeBin), 'mcp', '--engine', 'antigravity'],
+      },
+    },
+  });
+
+  writeJsonPretty(path.join(pluginDir, 'hooks.json'), buildAntigravityHooksJson(bridgeBin));
+  fs.writeFileSync(path.join(pluginDir, 'rules', 'AGENTS.md'), ruleText, 'utf8');
+  fs.writeFileSync(path.join(pluginDir, 'skills', 'bridge-collab', 'SKILL.md'), skillText, 'utf8');
+}
+
+function upsertMarkedBlock(filePath, content) {
+  const block = `${CLAUDE_MD_BEGIN}\n${content.trim()}\n${CLAUDE_MD_END}\n`;
+  if (!fs.existsSync(filePath)) {
+    ensureDir(path.dirname(filePath));
+    fs.writeFileSync(filePath, block, 'utf8');
+    return;
+  }
+  const existing = fs.readFileSync(filePath, 'utf8');
+  const beginIdx = existing.indexOf(CLAUDE_MD_BEGIN);
+  const endIdx = existing.indexOf(CLAUDE_MD_END);
+  if (beginIdx !== -1 && endIdx !== -1 && endIdx > beginIdx) {
+    const before = existing.slice(0, beginIdx);
+    const after = existing.slice(endIdx + CLAUDE_MD_END.length).replace(/^\r?\n/, '');
+    fs.writeFileSync(filePath, `${before}${block}${after}`, 'utf8');
+  } else {
+    const sep = existing.endsWith('\n') ? '\n' : '\n\n';
+    fs.writeFileSync(filePath, `${existing}${sep}${block}`, 'utf8');
+  }
+}
+
+function removeMarkedBlock(filePath) {
+  if (!fs.existsSync(filePath)) return false;
+  const existing = fs.readFileSync(filePath, 'utf8');
+  const beginIdx = existing.indexOf(CLAUDE_MD_BEGIN);
+  const endIdx = existing.indexOf(CLAUDE_MD_END);
+  if (beginIdx === -1 || endIdx === -1 || endIdx < beginIdx) return false;
+  const before = existing.slice(0, beginIdx).replace(/\r?\n\s*$/, '');
+  const after = existing.slice(endIdx + CLAUDE_MD_END.length).replace(/^\r?\n+/, '');
+  const next = [before, after].filter(Boolean).join('\n\n');
+  fs.writeFileSync(filePath, next ? `${next}\n` : '', 'utf8');
+  return true;
+}
+
+/**
+ * Install Nexus Bridge into a specific repository (non-destructive merge).
+ */
+export function installRepo(repoPath, { dryRun = false, bridgeBin = BRIDGE_BIN } = {}) {
+  const repo = resolveRepoInfo(repoPath || process.cwd());
+  const ruleText = loadTemplate('protocol-rule.md');
+  const skillText = loadTemplate('bridge-skill.md');
+
+  const actions = [
+    path.join(repo.repoRootNative, '.agents', 'plugins', PLUGIN_NAME),
+    path.join(repo.repoRootNative, '.mcp.json'),
+    path.join(repo.repoRootNative, '.claude', 'settings.json'),
+    path.join(repo.repoRootNative, '.claude', 'skills', 'bridge-collab', 'SKILL.md'),
+    path.join(repo.repoRootNative, 'CLAUDE.md'),
+  ];
+
+  if (dryRun) {
+    return { dryRun: true, scope: 'repo', repoRoot: repo.repoRoot, repoKey: repo.repoKey, targets: actions };
+  }
+
+  writeAntigravityPlugin(actions[0], bridgeBin, ruleText, skillText);
+  mergeMcpJson(actions[1], bridgeBin);
+  mergeClaudeSettings(actions[2], bridgeBin);
+  ensureDir(path.dirname(actions[3]));
+  fs.writeFileSync(actions[3], skillText, 'utf8');
+  upsertMarkedBlock(actions[4], ruleText);
+  const excluded = ensureGitExclude(repo.repoRootNative);
+
+  return {
+    scope: 'repo',
+    repoRoot: repo.repoRoot,
+    repoKey: repo.repoKey,
+    targets: actions,
+    gitExcluded: excluded,
+  };
+}
+
+/**
+ * Install Nexus Bridge globally into `<home>/.gemini` and `<home>/.claude`.
+ * Always creates `.bak` backups before touching existing user config files.
+ */
+export function installGlobal({ homeDir = os.homedir(), dryRun = false, bridgeBin = BRIDGE_BIN } = {}) {
+  const ruleText = loadTemplate('protocol-rule.md');
+  const skillText = loadTemplate('bridge-skill.md');
+
+  const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_NAME);
+  const claudeJson = path.join(homeDir, '.claude.json');
+  const claudeSettings = path.join(homeDir, '.claude', 'settings.json');
+  const claudeSkill = path.join(homeDir, '.claude', 'skills', 'bridge-collab', 'SKILL.md');
+  const claudeMd = path.join(homeDir, '.claude', 'CLAUDE.md');
+  const targets = [pluginDir, claudeJson, claudeSettings, claudeSkill, claudeMd];
+
+  if (dryRun) {
+    return { dryRun: true, scope: 'global', homeDir, targets };
+  }
+
+  writeAntigravityPlugin(pluginDir, bridgeBin, ruleText, skillText);
+  mergeMcpJson(claudeJson, bridgeBin, { backup: true });
+  mergeClaudeSettings(claudeSettings, bridgeBin, { backup: true });
+  ensureDir(path.dirname(claudeSkill));
+  fs.writeFileSync(claudeSkill, skillText, 'utf8');
+  upsertMarkedBlock(claudeMd, ruleText);
+
+  return { scope: 'global', homeDir, targets };
+}
+
+/**
+ * Uninstall Nexus Bridge from a repository or global home directory.
+ */
+export function uninstallRepo(repoPath) {
+  const repo = resolveRepoInfo(repoPath || process.cwd());
+  const pluginDir = path.join(repo.repoRootNative, '.agents', 'plugins', PLUGIN_NAME);
+  if (fs.existsSync(pluginDir)) {
+    fs.rmSync(pluginDir, { recursive: true, force: true });
+  }
+  const mcpJson = path.join(repo.repoRootNative, '.mcp.json');
+  if (fs.existsSync(mcpJson)) {
+    const doc = readJsonSafe(mcpJson, {});
+    if (doc.mcpServers && doc.mcpServers[PLUGIN_NAME]) {
+      delete doc.mcpServers[PLUGIN_NAME];
+      writeJsonPretty(mcpJson, doc);
+    }
+  }
+  stripClaudeHooks(path.join(repo.repoRootNative, '.claude', 'settings.json'));
+  const skillDir = path.join(repo.repoRootNative, '.claude', 'skills', 'bridge-collab');
+  if (fs.existsSync(skillDir)) {
+    fs.rmSync(skillDir, { recursive: true, force: true });
+  }
+  removeMarkedBlock(path.join(repo.repoRootNative, 'CLAUDE.md'));
+  return { scope: 'repo', repoRoot: repo.repoRoot, removed: true };
+}
+
+export function uninstallGlobal({ homeDir = os.homedir() } = {}) {
+  const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_NAME);
+  if (fs.existsSync(pluginDir)) {
+    fs.rmSync(pluginDir, { recursive: true, force: true });
+  }
+  const claudeJson = path.join(homeDir, '.claude.json');
+  if (fs.existsSync(claudeJson)) {
+    const doc = readJsonSafe(claudeJson, {});
+    if (doc.mcpServers && doc.mcpServers[PLUGIN_NAME]) {
+      delete doc.mcpServers[PLUGIN_NAME];
+      writeJsonPretty(claudeJson, doc);
+    }
+  }
+  stripClaudeHooks(path.join(homeDir, '.claude', 'settings.json'));
+  const skillDir = path.join(homeDir, '.claude', 'skills', 'bridge-collab');
+  if (fs.existsSync(skillDir)) {
+    fs.rmSync(skillDir, { recursive: true, force: true });
+  }
+  removeMarkedBlock(path.join(homeDir, '.claude', 'CLAUDE.md'));
+  return { scope: 'global', homeDir, removed: true };
+}
+
+/**
+ * Validate installation health for a repo (or global home directory).
+ */
+export function runDoctor({ repoPath = null, homeDir = os.homedir(), checkGlobal = false } = {}) {
+  const checks = [];
+  const checkJson = (label, filePath, predicate) => {
+    if (!fs.existsSync(filePath)) {
+      checks.push({ ok: false, label, detail: `missing: ${filePath}` });
+      return;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const ok = predicate ? Boolean(predicate(parsed)) : true;
+      checks.push({ ok, label, detail: ok ? 'ok' : `invalid config in ${filePath}` });
+    } catch (err) {
+      checks.push({ ok: false, label, detail: `JSON parse error: ${err.message}` });
+    }
+  };
+
+  checks.push({
+    ok: fs.existsSync(BRIDGE_BIN),
+    label: 'bridge_bin',
+    detail: fs.existsSync(BRIDGE_BIN) ? BRIDGE_BIN : `missing ${BRIDGE_BIN}`,
+  });
+
+  if (checkGlobal) {
+    const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_NAME);
+    checkJson('agy_global_plugin', path.join(pluginDir, 'plugin.json'), (p) => p.name === PLUGIN_NAME);
+    checkJson('agy_global_mcp', path.join(pluginDir, 'mcp_config.json'), (p) => Boolean(p.mcpServers?.[PLUGIN_NAME]));
+    checkJson('agy_global_hooks', path.join(pluginDir, 'hooks.json'), (p) => Boolean(p[PLUGIN_NAME]?.PreInvocation));
+    checkJson('claude_global_mcp', path.join(homeDir, '.claude.json'), (p) => Boolean(p.mcpServers?.[PLUGIN_NAME]));
+    checkJson('claude_global_hooks', path.join(homeDir, '.claude', 'settings.json'), (p) => Boolean(p.hooks?.PostToolUse));
+  } else {
+    const repo = resolveRepoInfo(repoPath || process.cwd());
+    const pluginDir = path.join(repo.repoRootNative, '.agents', 'plugins', PLUGIN_NAME);
+    checkJson('agy_repo_plugin', path.join(pluginDir, 'plugin.json'), (p) => p.name === PLUGIN_NAME);
+    checkJson('agy_repo_mcp', path.join(pluginDir, 'mcp_config.json'), (p) => Boolean(p.mcpServers?.[PLUGIN_NAME]));
+    checkJson('agy_repo_hooks', path.join(pluginDir, 'hooks.json'), (p) => Boolean(p[PLUGIN_NAME]?.PreInvocation && p[PLUGIN_NAME]?.PreToolUse));
+    checkJson('claude_repo_mcp', path.join(repo.repoRootNative, '.mcp.json'), (p) => Boolean(p.mcpServers?.[PLUGIN_NAME]));
+    checkJson('claude_repo_hooks', path.join(repo.repoRootNative, '.claude', 'settings.json'), (p) => Boolean(p.hooks?.PreToolUse && p.hooks?.PostToolUse && p.hooks?.Stop));
+    const claudeMd = path.join(repo.repoRootNative, 'CLAUDE.md');
+    const hasMd = fs.existsSync(claudeMd) && fs.readFileSync(claudeMd, 'utf8').includes(CLAUDE_MD_BEGIN);
+    checks.push({ ok: hasMd, label: 'claude_md_protocol', detail: hasMd ? 'ok' : `missing bridge block in ${claudeMd}` });
+  }
+
+  return {
+    ok: checks.every((c) => c.ok),
+    checks,
+  };
+}

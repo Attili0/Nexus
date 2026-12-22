@@ -1,0 +1,26 @@
+{
+  "name": "agy-claude-bridge",
+  "version": "1.0.0",
+  "description": "High-efficiency bidirectional MCP bridge, reactive hook injector, file-lease guard, and collaboration protocol connecting Antigravity and Claude Code on local repositories.",
+  "type": "module",
+  "bin": {
+    "agy-claude-bridge": "./bin/bridge.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node ./bin/bridge.mjs daemon",
+    "test": "node --test tests/protocol.test.mjs tests/store-broker.test.mjs tests/mcp-e2e.test.mjs tests/hooks-e2e.test.mjs tests/resources-multiteam.test.mjs",
+    "sim": "node ./tests/docker-simulation.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "antigravity",
+    "claude-code",
+    "inter-agent",
+    "multi-agent",
+    "bridge"
+  ],
+  "license": "MIT"
+}

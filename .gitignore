@@ -1,0 +1,6 @@
+horários de uso das gpus.md
+.agent-bridge/
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
