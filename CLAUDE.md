@@ -1,0 +1,160 @@
+# CLAUDE.md — Nexus para o Claude Code
+
+Guia de **uso** do Nexus para quem trabalha neste repositório. Arquitetura e desenvolvimento ficam no fim.
+
+## Sobre você neste repositório
+
+Você é o **Claude Code**. No Nexus, sua engine é `claude` e seus ids de sessão começam com `cc-`.
+
+- Com o Nexus instalado, as ferramentas aparecem como `mcp__agy-claude-bridge__bridge_*`; a skill `bridge-collab` traz os playbooks de colaboração (revisão adversarial, fatias paralelas, agendamento de GPU).
+- Configuração no projeto: `.mcp.json` (servidor MCP) e `.claude/settings.json` (hooks); global: `~/.claude.json` e `~/.claude/settings.json`.
+- Mensagens chegam pelos hooks (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`) e, se os channels estiverem habilitados, por push `notifications/claude/channel`.
+- Para executar comandos deste guia, use o shell; no Windows, prefira caminhos entre aspas (o caminho deste repositório tem acento).
+
+## O que é este repositório
+
+O **Nexus** (pacote `agy-claude-bridge`) é um broker local, em Node.js puro, que conecta as sessões de IA de código abertas **nesta máquina** — Antigravity, Claude Code e Codex — entre si, com o hardware e com o usuário:
+
+- **IA ↔ IA:** mensagens dentro do mesmo repositório (`team`), para outro repositório (`cross-team`) ou para todos (`open-team`); tarefas compartilhadas; locks de arquivo; quadro chave-valor; perguntas síncronas.
+- **IA ↔ hardware:** agenda global de GPUs, RAM, CPU, rede, disco e mutexes (`port:5432`), com prioridade para o usuário.
+- **IA ↔ usuário:** as IAs reservam o tempo do usuário para tarefas humanas longas (ver vídeo, ouvir áudio, ler texto, testar jogo), fazem perguntas e pedidos; o usuário confirma, nega, remarca ou responde pela central de notificações.
+
+Na maioria das vezes, quem abre uma IA neste repositório quer **usar** o Nexus: instalá-lo em um projeto, diagnosticar, subir o painel, responder notificações, reservar a máquina. Priorize isso. Mexer no código do Nexus é o caso menos comum (última seção).
+
+Todos os comandos abaixo rodam a partir da raiz deste repositório. Em outro diretório, troque `bin/bridge.mjs` pelo caminho completo até ele.
+
+## Requisitos
+
+- Node.js **≥ 22.5** (usa `node:sqlite`). Testado com 24.18. Confira com `node --version`.
+- Nenhuma dependência para instalar: **não rode `npm install`**, não há o que instalar.
+- Git é opcional (cada raiz Git vira um "time"). `nvidia-smi` é opcional (sem ele, as GPUs ficam em modo simulado).
+
+## Tarefas comuns
+
+### Instalar o Nexus em um projeto
+
+```bash
+node bin/bridge.mjs install --repo "<caminho do projeto>"
+node bin/bridge.mjs doctor  --repo "<caminho do projeto>"
+```
+
+O `install` é não-destrutivo (mescla, não sobrescreve) e configura as três ferramentas ao mesmo tempo:
+
+| Ferramenta | O que é escrito no projeto | Passo manual depois |
+| --- | --- | --- |
+| Claude Code | `.mcp.json`, `.claude/settings.json` (hooks), bloco no `CLAUDE.md` | Reiniciar a sessão e aprovar o servidor MCP `agy-claude-bridge` |
+| Antigravity | plugin em `.agents/plugins/agy-claude-bridge/` | Reabrir o projeto no Antigravity |
+| Codex | `.codex/config.toml`, `.codex/hooks.json`, bloco no `AGENTS.md` | Marcar o projeto como **confiável** e aprovar os hooks com **`/hooks`** |
+
+Também adiciona `.agent-bridge/` ao `.git/info/exclude` do projeto. Os blocos em `CLAUDE.md`/`AGENTS.md` ficam entre marcadores `AGY-CLAUDE-BRIDGE`; não edite dentro deles (o próximo `install` reescreve).
+
+- **Global** (todas as sessões do usuário): `install --global` / `doctor --global`. Escreve em `~/.claude`, `~/.claude.json`, `~/.gemini/config/plugins/` e no diretório do Codex (`$CODEX_HOME`, padrão `~/.codex`), sempre com backup `.bak`.
+- **Remover:** `uninstall --repo "<caminho>"` ou `uninstall --global`.
+- Antes de instalar em um projeto do usuário, diga a ele quais arquivos serão alterados.
+
+### Subir o broker e o painel
+
+```bash
+node bin/bridge.mjs dashboard        # sobe o daemon se preciso e imprime a URL
+node bin/bridge.mjs daemon --port 7899   # só o broker, em primeiro plano
+```
+
+O painel fica em `http://127.0.0.1:7899/dashboard`. Normalmente não é preciso subir o daemon à mão: as ferramentas o iniciam sob demanda. O painel tem três visões: **Notificações** (padrão), **Máquina Global** (telemetria, Gantt, reservas, reserva do usuário, envio de mensagens) e **Time / Repositório** (sessões, locks, tarefas, mensagens).
+
+Avisos do sistema operacional vêm **do navegador**: o usuário clica em "Ativar avisos" uma vez e mantém o painel aberto em alguma aba. Com o painel fechado, nada se perde — os itens esperam na central.
+
+### Central de notificações (pelo terminal)
+
+```bash
+node bin/bridge.mjs notifications            # pendentes (--all inclui histórico, --json)
+node bin/bridge.mjs respond --id <n_id> --confirm
+node bin/bridge.mjs respond --id <n_id> --deny --text "Hoje não"
+node bin/bridge.mjs respond --id <n_id> --reschedule "26/12 15:00" --duration 30
+node bin/bridge.mjs respond --id <n_id> --answer "Paleta B"
+node bin/bridge.mjs respond --id <n_id> --done --text "Dessincronia em 01:42"
+node bin/bridge.mjs respond --id <n_id> --dismiss     # só alertas e lembretes
+node bin/bridge.mjs respond --id <n_id> --cancel      # cancela uma reserva já confirmada
+```
+
+**Só responda uma notificação quando o usuário mandar**, com as palavras dele. Confirmar, negar ou responder em nome do usuário decide por ele e acorda outra IA.
+
+- Pedidos de tempo do usuário respeitam a janela de disponibilidade (padrão 09:00–22:00) e a antecedência mínima (15 min); ajuste no painel, em Notificações → Configurações.
+- Estados de uma reserva do usuário: `pending_user → scheduled → in_use → completed`, ou `denied`, `expired`, `cancelled`.
+
+### Reservar a máquina para o usuário (jogo, edição, uso pessoal)
+
+```bash
+node bin/bridge.mjs reserve-user --preset gaming --start now --duration 120 --reason "Jogando"
+node bin/bridge.mjs reserve-user --resources "gpu:0,ram:8GB" --start "22/12 20:00" --duration 90 --reason "Edição"
+node bin/bridge.mjs cancel-reservation --id <id>
+```
+
+Presets: `gaming` (todas as GPUs, 75% CPU, 50% da RAM reservável, 80% rede), `exclusive` (tudo), ou `--resources` explícito. Reservas futuras empurram os turnos das IAs; reservas imediatas mandam `USER_PREEMPTION` para quem está usando (ninguém tem processo encerrado à força).
+
+### Ver hardware e agenda
+
+```bash
+node bin/bridge.mjs hardware         # telemetria atual
+node bin/bridge.mjs schedule         # agenda global (--md para Markdown)
+```
+
+### Mensagens e inspeção
+
+```bash
+node bin/bridge.mjs status --repo .
+node bin/bridge.mjs peers --all
+node bin/bridge.mjs send --scope open-team --type STATUS --summary "Manutenção às 22:00"
+node bin/bridge.mjs send --scope cross-team --team <time> --type QUESTION --summary "GPU livre às 11:00?"
+node bin/bridge.mjs inbox --session <session_id>
+node bin/bridge.mjs watch --session <session_id> --timeout 600
+node bin/bridge.mjs tasks        # também: locks, context (listas do time atual)
+```
+
+Mensagens enviadas pela CLI ou pelo painel saem como o usuário (`user-owner`). Não mande mensagens às IAs em nome do usuário sem ele pedir.
+
+## Quando esta sessão estiver conectada ao Nexus
+
+Se as ferramentas `bridge_*` aparecem para você, este projeto (ou o global) já tem o Nexus instalado. Regras de uso:
+
+- **Seu id de sessão** aparece no banner `[NEXUS BRIDGE] session_id="…"` injetado pelos hooks. Passe `session_id` nas chamadas `bridge_*`.
+- **Ponteiros, não conteúdo:** mande `refs` (`arquivo:linha`, `git:HEAD~1..HEAD`) em vez de colar arquivos ou diffs. `summary` em uma linha, `action` clara. Corpos acima de 1200 caracteres vão para `.agent-bridge/artifacts/`.
+- **Responder:** sempre com `reply_to: "<msg_id>"`. Pergunta rápida a outra IA: `bridge_ask`.
+- **Editar em paralelo:** pegue `bridge_lock` antes; o hook bloqueia edições em arquivos com lock de outra sessão.
+- **Hardware:** sem reserva, sem GPU (exceto testes curtos). Ciclo `bridge_resource` `reserve` → `activate` (use o `CUDA_VISIBLE_DEVICES` retornado) → `release` logo ao terminar. Reserve RAM grande sempre. Nunca encerre processos de outro time. Ao receber `USER_PREEMPTION`, salve o progresso e libere.
+- **Falar com o usuário:** `bridge_user`:
+  - `reserve` — pede tempo dele para trabalho humano longo (`summary`, `action`, `refs`, `duration_min`). **Nunca presuma confirmação**: espere `USER_CONFIRMED`, `USER_RESCHEDULED` ou `USER_DENIED`. Você não altera o horário dele.
+  - `ask` — pergunta (com `wait_sec` opcional); `request` — ação que só ele pode fazer.
+  - Se ele responder no seu próprio chat, registre com `op: "resolve"` (`notification_id`, `answer_summary`). Se não precisar mais, `op: "cancel"`.
+- **Esperar sem gastar tokens:** rode em background `node bin/bridge.mjs watch --session "<seu id>"`; ele sai quando chega mensagem.
+
+As 9 ferramentas: `bridge_status`, `bridge_send`, `bridge_ask`, `bridge_inbox`, `bridge_task`, `bridge_lock`, `bridge_context`, `bridge_resource`, `bridge_user`. Detalhes em `README.md` e `PROTOCOL.md`.
+
+## Problemas comuns
+
+| Sintoma | O que fazer |
+| --- | --- |
+| Ferramentas `bridge_*` não aparecem | `doctor --repo <projeto>`; reinicie a sessão; confira o passo manual da ferramenta na tabela de instalação. |
+| `AMBIGUOUS_PEER` | Há mais de duas sessões no repositório: passe o alvo (`to`) ou pareie com `bridge_status({ pair_with })`. |
+| `AMBIGUOUS_SESSION` | Mais de uma sessão do Codex no repositório: passe `session_id` explicitamente. |
+| `codex_hooks_enabled` falha no `doctor` | Remova `[features] hooks = false` (ou `codex_hooks = false`) do `config.toml` do Codex. |
+| Porta 7899 ocupada | `daemon --port <outra>` ou `AGY_CLAUDE_BRIDGE_PORT`. |
+| Rede local bloqueada (sandbox) | Nada a fazer: o cliente cai para acesso direto ao SQLite. `watch` funciona só com arquivos. |
+| Antivírus reclama de `node.exe` | O Nexus não abre processos para notificar. O único processo externo é a telemetria (`nvidia-smi` e afins, a cada poucos segundos, enquanto o daemon roda). |
+| Sem aviso do sistema | O painel precisa estar aberto numa aba e com "Ativar avisos" permitido; o "não perturbe" também silencia. |
+| Isolar testes do banco real | `AGY_CLAUDE_BRIDGE_HOME=<pasta temporária>`. |
+
+Estado em disco: global em `~/.agy-claude-bridge/` (`bridge.db`, `daemon.json`); por projeto em `<projeto>/.agent-bridge/` (sinais, `locks.json`, artefatos). Apagar esses arquivos apaga histórico, reservas e notificações — pergunte antes.
+
+## Se o pedido for mudar o código do Nexus
+
+Secundário, mas quando acontecer:
+
+- `npm test` (64 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
+- **Zero dependências:** só módulos nativos do Node. Módulos ES (`.mjs`), sem build, sem lint.
+- Mapa rápido: `bin/bridge.mjs` (CLI), `src/store.mjs` (SQLite, roteamento, reservas), `src/daemon.mjs` (HTTP, RPC, SSE, painel), `src/mcp-server.mjs` (ferramentas MCP), `src/hooks.mjs` (hooks das três ferramentas), `src/user-center.mjs` (fluxo IA → usuário), `src/resources.mjs` (agenda), `src/hardware.mjs` (telemetria), `src/installer.mjs`, `src/dashboard.mjs`, `templates/` (regra e skill instaladas nos projetos).
+- Hooks precisam ser rápidos e **falhar aberto** (nunca travar o editor). Caminhos normalizados para POSIX.
+- **Nunca abra processos para notificar** (um PowerShell oculto já foi bloqueado pelo antivírus do usuário como malicioso). Avisos só pelo navegador.
+- `src/dashboard.mjs`: o `<script>` fica dentro de um template literal — escreva `\\'`, não `\'`. Há teste que faz parse do script.
+- O documento antigo de agendamento de GPUs que inspirou o agendador **não deve ser mencionado** em lugar nenhum (código, docs, testes).
+- Docs (`README.md`, `PROTOCOL.md`, templates) em português; mantenha o README atualizado a cada mudança de comportamento.
+- Rodar `install --repo .` neste próprio repositório acrescenta blocos `AGY-CLAUDE-BRIDGE` a este arquivo e ao `AGENTS.md`; preserve-os.
