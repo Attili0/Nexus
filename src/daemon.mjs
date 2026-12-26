@@ -9,6 +9,7 @@ import { renderDashboardHtml } from './dashboard.mjs';
 import { createMcpHandler } from './mcp-server.mjs';
 import {
   askUser,
+  cancelAttentionReservation,
   cancelUserItem,
   isQuietNow,
   listUserItems,
@@ -475,6 +476,10 @@ export async function startDaemon({
         emitEvent('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'reminder', count: sent.length });
       }
       const advanced = store.advanceUserReservations();
+      for (const m of advanced.messages || []) {
+        emitEvent('message', m);
+        if (m.reply_to) emitEvent(`reply:${m.reply_to}`, m);
+      }
       if (advanced.changed.length > 0 || advanced.notifications.length > 0) {
         emitEvent('notification', { repo_key: GLOBAL_REPO_KEY, kind: 'tick', changed: advanced.changed.length });
         emitEvent('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'user_tick' });
@@ -648,6 +653,14 @@ export async function startDaemon({
       if (!verifyUiMutation(req, res)) return;
       try {
         const body = await readJsonBody(req);
+        const attention = cancelAttentionReservation(store, String(body.id || ''));
+        if (attention) {
+          for (const m of attention.messages) emitEvent('message', m);
+          emitEvent('notification', { repo_key: GLOBAL_REPO_KEY, id: attention.notification.id, status: attention.notification.status });
+          emitEvent('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'user_respond', id: body.id });
+          sendJson(res, 200, { ok: true, result: attention });
+          return;
+        }
         const result = executeBridgeAction(store, 'resource_release', {
           reservationId: body.id,
           status: body.status || 'cancelled',

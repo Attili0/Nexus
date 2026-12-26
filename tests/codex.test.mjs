@@ -98,6 +98,7 @@ test('instalação Codex no repo é não destrutiva e reversível', () => {
   assert.ok(hooks.Stop.some((g) => g.hooks.some((h) => h.command === 'echo meu')));
   assert.equal(hooks.Stop.filter((g) => g.hooks.some((h) => h.command.includes('hook --engine codex'))).length, 1);
   assert.equal(hooks.PreToolUse[0].matcher, '^apply_patch$|Edit|Write');
+  assert.equal(hooks.PostToolUse[0].matcher, undefined, 'sem matcher = todas as ferramentas; "*" não é regex válida');
   for (const ev of ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']) assert.ok(hooks[ev], ev);
   assert.ok(fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('bridge_user'));
   const codexChecks = runDoctor({ repoPath: repo }).checks.filter((c) => c.label.startsWith('codex_'));

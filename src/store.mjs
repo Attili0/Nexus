@@ -47,6 +47,7 @@ import {
   ACTIVE_RESERVATION_STATUSES,
   parseClockHHMM,
   reservationHoldsUser,
+  USER_RESOURCE,
 } from './resources.mjs';
 import { advanceUserReservations as advanceUserReservationsImpl, evaluateNotificationRules, reopenUserReservationRequest } from './user-center.mjs';
 import { isGpuIdleForSweep } from './hardware.mjs';
@@ -429,7 +430,7 @@ export class BridgeStore {
 
   /** Time-driven transitions of attention reservations; re-entrancy safe, called lazily on reads. */
   advanceUserReservations(nowMs = Date.now()) {
-    if (this._advancingUser) return { changed: [], notifications: [] };
+    if (this._advancingUser) return { changed: [], notifications: [], messages: [] };
     this._advancingUser = true;
     try {
       return advanceUserReservationsImpl(this, nowMs);
@@ -439,7 +440,8 @@ export class BridgeStore {
   }
 
   listOsPendingNotifications() {
-    return this.db.prepare('SELECT * FROM notifications WHERE os_notified_at IS NULL ORDER BY created_at ASC, rowid ASC').all().map(hydrateNotification);
+    // Only items still waiting for the user: closed ones must not pile up or pop later.
+    return this.db.prepare("SELECT * FROM notifications WHERE os_notified_at IS NULL AND status = 'pending' ORDER BY created_at ASC, rowid ASC").all().map(hydrateNotification);
   }
 
   markOsNotified(ids = [], ts = Date.now()) {
@@ -1232,6 +1234,11 @@ export class BridgeStore {
     } else {
       const parsed = parseResourceSpecs(resources, machineCaps);
       finalRequests = parsed.fixed;
+      if (!isUser && finalRequests.some((r) => r.resource === USER_RESOURCE)) {
+        const err = new Error('USER_RESOURCE_VIA_BRIDGE_USER: the user\'s time is requested with bridge_user({ op: "reserve" }) so they can confirm it; it cannot be reserved with bridge_resource.');
+        err.code = 'USER_RESOURCE_VIA_BRIDGE_USER';
+        throw err;
+      }
 
       if (parsed.hasElasticGpu || (finalRequests.length === 0 && gpuReq && gpuReq !== '0')) {
         const effGpuReq = gpuReq || '1_or_2';
@@ -1463,6 +1470,8 @@ export class BridgeStore {
       const next = remaining.find(
         (r) => r.status === 'scheduled'
           && r.id !== res.id
+          // attention slots start at their time (or when the user moves them), never by early activation
+          && !(r.owner_type === 'agent' && reservationHoldsUser(r))
           && parseReservationResources(r).some((x) => x.resource === rel.resource),
       );
       if (!next || notifiedSessions.has(next.id)) continue;

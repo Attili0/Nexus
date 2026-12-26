@@ -267,7 +267,7 @@ A especificação completa do protocolo e das regras operacionais está em [PROT
 ## Testes e Verificação
 
 ```bash
-# Suíte unitária e de integração local (54 testes)
+# Suíte unitária e de integração local (64 testes)
 npm test
 
 # Simulação multi-time (3 repositórios Git simultâneos, 4 processos MCP stdio)

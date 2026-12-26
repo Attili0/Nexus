@@ -209,3 +209,86 @@ test('sweep ignora reservas do usuário', () => {
   store.sweepAbandonedReservations({ caps: SIM_CAPS, nowMs: r.reservation.start_at + 20 * 60000, hardwareSnapshot: { gpus: [] } });
   assert.notEqual(store.getReservation(r.reservation.id).status, 'reclaimed');
 });
+
+// --- Correções da revisão final -------------------------------------------
+
+test('IA não reserva o tempo do usuário por bridge_resource (só por bridge_user)', () => {
+  const { store, agent } = makeEnv();
+  assert.throws(() => store.reserveResources({ sessionId: agent.id, resources: ['user'], startAt: at(26, 15), durationMin: 30, caps: SIM_CAPS, nowMs: at(26, 10) }), /USER_RESOURCE_VIA_BRIDGE_USER/);
+  assert.throws(() => store.reserveResources({ sessionId: agent.id, resources: ['gpu:0', 'user:attention'], startAt: at(26, 15), durationMin: 30, caps: SIM_CAPS, nowMs: at(26, 10) }), /USER_RESOURCE_VIA_BRIDGE_USER/);
+  assert.equal(store.listNotifications({ status: 'all' }).length, 0);
+  const own = store.reserveResources({ ownerType: 'user', preset: 'custom', resources: ['user'], startAt: at(26, 15), durationMin: 30, caps: SIM_CAPS, nowMs: at(26, 10) });
+  assert.equal(own.reservation.status, 'scheduled');
+});
+
+test('handoff não manda a IA ativar um horário de atenção do usuário', () => {
+  const { store, agent } = makeEnv();
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'Assistir', durationMin: 30, startAt: at(26, 11), nowMs: at(26, 10) });
+  respondToNotification(store, { id: r.notification.id, action: 'confirm', nowMs: at(26, 10) });
+  const mine = store.reserveResources({ ownerType: 'user', preset: 'custom', resources: ['user'], startAt: at(26, 10, 20), durationMin: 30, caps: SIM_CAPS, nowMs: at(26, 10, 20) });
+  const rel = store.releaseReservation({ reservationId: mine.reservation.id, status: 'cancelled', force: true, caps: SIM_CAPS, nowMs: at(26, 10, 30) });
+  assert.ok(!rel.handoffs.some((h) => h.reservation_id === r.reservation.id || h.next_id === r.reservation.id || JSON.stringify(h).includes(r.reservation.id)));
+});
+
+test('remarcar para um horário que já terminou é recusado', () => {
+  const { store, agent } = makeEnv();
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'Ler', durationMin: 30, nowMs: at(26, 10) });
+  assert.throws(() => respondToNotification(store, { id: r.notification.id, action: 'reschedule', startAt: at(25, 15), nowMs: at(26, 10) }), /INVALID_TIME/);
+  const ok = respondToNotification(store, { id: r.notification.id, action: 'reschedule', startAt: at(26, 9, 50), durationMin: 30, nowMs: at(26, 10) });
+  assert.equal(ok.reservation.status, 'scheduled', 'começo no passado com fim no futuro continua válido');
+});
+
+test('resposta longa do usuário chega inteira à IA', () => {
+  const { store, agent } = makeEnv();
+  const q = askUser(store, { sessionId: agent.id, kind: 'question', summary: 'Detalhes?', nowMs: at(26, 10) });
+  const note = `${'x'.repeat(299)}Z`;
+  const out = respondToNotification(store, { id: q.notification.id, action: 'answer', text: note, nowMs: at(26, 10, 1) });
+  const msg = out.messages[0];
+  assert.ok(msg.compact.includes(note), 'o texto inteiro do usuário precisa chegar à IA');
+});
+
+test('lembrete sai da central quando a reserva começa ou é cancelada', () => {
+  const { store, agent } = makeEnv();
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'Ouvir mix', durationMin: 30, startAt: at(26, 11), nowMs: at(26, 10) });
+  respondToNotification(store, { id: r.notification.id, action: 'confirm', nowMs: at(26, 10) });
+  store.advanceUserReservations(at(26, 10, 55));
+  const reminder = store.listNotifications({ status: 'pending' }).find((n) => n.kind === 'reminder');
+  assert.ok(reminder);
+  store.advanceUserReservations(at(26, 11, 1));
+  assert.equal(store.getNotification(reminder.id).status, 'dismissed');
+});
+
+test('cancelar depois do fim não reescreve uma reserva concluída', () => {
+  const { store, agent } = makeEnv();
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'Testar', durationMin: 30, startAt: at(26, 11), nowMs: at(26, 10) });
+  respondToNotification(store, { id: r.notification.id, action: 'confirm', nowMs: at(26, 10) });
+  store.advanceUserReservations(at(26, 11, 1));
+  store.advanceUserReservations(at(26, 11, 40));
+  assert.throws(() => respondToNotification(store, { id: r.notification.id, action: 'cancel', nowMs: at(26, 11, 45) }), /INVALID_ACTION|NOTIFICATION_CLOSED/);
+  assert.equal(store.getReservation(r.reservation.id).status, 'completed');
+});
+
+test('advanceUserReservations devolve as mensagens enviadas às IAs', () => {
+  const { store, agent } = makeEnv();
+  requestUserReservation(store, { sessionId: agent.id, summary: 'Ver', durationMin: 30, startAt: at(26, 11), nowMs: at(26, 10) });
+  const out = store.advanceUserReservations(at(26, 11, 1));
+  assert.equal(out.messages.length, 1);
+  assert.equal(out.messages[0].type, 'USER_EXPIRED');
+});
+
+test('banco da versão anterior abre, migra e preserva os dados', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-old-'));
+  const dbPath = path.join(dir, 'bridge.db');
+  const s1 = new BridgeStore(dbPath);
+  s1.registerSession({ sessionId: 'cc-legacy01', engine: 'claude', repoPath: dir });
+  s1.close();
+  const raw = new DatabaseSync(dbPath);
+  raw.exec('DROP TABLE notifications; DROP TABLE user_settings;');
+  raw.close();
+  const s2 = new BridgeStore(dbPath);
+  assert.equal(s2.getSession('cc-legacy01').engine, 'claude');
+  assert.equal(s2.getUserSettings().min_lead_min, 15);
+  assert.equal(s2.listNotifications({ status: 'all' }).length, 0);
+  s2.close();
+});

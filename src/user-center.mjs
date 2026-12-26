@@ -246,6 +246,7 @@ export function respondToNotification(store, { id, action, text = '', startAt = 
       if (newStart === null) throw fail('INVALID_TIME', 'start_at is required to reschedule.');
       const durationMs = durationMin ? Math.round(Number(durationMin) * 60000) : res.duration_ms;
       if (!Number.isFinite(durationMs) || durationMs <= 0) throw fail('INVALID_DURATION', 'duration_min must be > 0.');
+      if (newStart + durationMs <= nowMs) throw fail('INVALID_TIME', 'that time has already ended; check the date.');
       const check = checkWindowCapacity({
         requests: [USER_REQ],
         startAt: newStart,
@@ -274,7 +275,7 @@ export function respondToNotification(store, { id, action, text = '', startAt = 
       break;
     }
     case 'cancel': {
-      if (!isReservation || !res) throw invalid();
+      if (!isReservation || !res || !['pending_user', 'scheduled', 'in_use'].includes(res.status)) throw invalid();
       res = setReservation(store, res.id, { status: 'cancelled' }, nowMs);
       nextStatus = 'dismissed';
       messages.push(sendToAgent(store, n, {
@@ -289,11 +290,13 @@ export function respondToNotification(store, { id, action, text = '', startAt = 
       if (!allowed) throw invalid();
       nextStatus = action === 'answer' ? 'answered' : 'done';
       const label = action === 'answer' ? 'Resposta do usuário' : 'Usuário concluiu';
+      const fullSummary = `${label}: ${note || n.summary}`;
       const msg = sendToAgent(store, n, {
         type: 'ANSWER',
         priority: 'high',
-        summary: `${label}: ${note || n.summary}`.slice(0, 320),
-        body: note.length > 300 ? note : '',
+        summary: fullSummary.slice(0, 320),
+        // never lose the user's words: anything the summary cuts goes whole in the body
+        body: fullSummary.length > 320 ? note : '',
         replyTo: n.origin_msg_id,
       });
       messages.push(msg);
@@ -388,6 +391,8 @@ export function reopenUserReservationRequest(store, reservationId, nowMs = Date.
 export function advanceUserReservations(store, nowMs = Date.now()) {
   const changed = [];
   const notifications = [];
+  const messages = [];
+  const keep = (m) => { if (m) messages.push(m); };
   const rows = store.db.prepare(
     "SELECT * FROM resource_reservations WHERE owner_type = 'agent' AND status IN ('pending_user', 'scheduled', 'in_use') ORDER BY start_at ASC",
   ).all().filter(reservationHoldsUser);
@@ -399,11 +404,11 @@ export function advanceUserReservations(store, nowMs = Date.now()) {
       changed.push({ id: r.id, from: 'pending_user', to: 'expired' });
       if (n && OPEN_STATUSES.includes(n.status)) {
         store.updateNotification(n.id, { status: 'expired', updated_at: nowMs });
-        sendToAgent(store, n, {
+        keep(sendToAgent(store, n, {
           type: 'USER_EXPIRED',
           summary: `Pedido #${r.id} expirou sem resposta do usuário`,
           action: 'Peça outro horário com bridge_user({ op: "reserve" }) se ainda precisar.',
-        });
+        }));
       }
       continue;
     }
@@ -429,15 +434,36 @@ export function advanceUserReservations(store, nowMs = Date.now()) {
       setReservation(store, r.id, { status: 'completed' }, nowMs);
       changed.push({ id: r.id, from: 'in_use', to: 'completed' });
       if (n) {
-        sendToAgent(store, n, {
+        keep(sendToAgent(store, n, {
           type: 'USER_TIMEOUT',
           summary: `Horário #${r.id} terminou sem resposta do usuário`,
           action: 'A resposta ainda pode chegar pela central; não bloqueie o trabalho esperando.',
-        });
+        }));
       }
     }
   }
-  return { changed, notifications };
+  // Reminders close once their reservation starts, ends or is called off.
+  const reminders = store.db.prepare("SELECT id, reservation_id FROM notifications WHERE kind = 'reminder' AND status = 'pending'").all();
+  for (const rem of reminders) {
+    const r = rem.reservation_id ? store.getReservation(rem.reservation_id) : null;
+    if (!r || r.status !== 'scheduled' || r.start_at <= nowMs) {
+      store.updateNotification(rem.id, { status: 'dismissed', updated_at: nowMs });
+    }
+  }
+  return { changed, notifications, messages };
+}
+
+/**
+ * The user releases an attention slot from the reservation table: same effect as
+ * "Cancelar" on its notification (AI informed, item closed). Returns null if the
+ * reservation is not an open attention slot with an open notification.
+ */
+export function cancelAttentionReservation(store, reservationId, nowMs = Date.now()) {
+  const res = store.getReservation(reservationId);
+  if (!res || res.owner_type !== 'agent' || !reservationHoldsUser(res)) return null;
+  const n = findReservationNotification(store, res.id);
+  if (!n || !OPEN_STATUSES.includes(n.status) || !['pending_user', 'scheduled', 'in_use'].includes(res.status)) return null;
+  return respondToNotification(store, { id: n.id, action: 'cancel', text: 'liberado na tabela de reservas', nowMs });
 }
 
 const PRIORITY_RANK = { low: 0, normal: 1, high: 2, urgent: 3 };

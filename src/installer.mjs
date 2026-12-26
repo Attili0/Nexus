@@ -288,7 +288,7 @@ function buildCodexHookEntries(bridgeBin) {
     SessionStart: [entry('SessionStart')],
     UserPromptSubmit: [entry('UserPromptSubmit')],
     PreToolUse: [entry('PreToolUse', '^apply_patch$|Edit|Write')],
-    PostToolUse: [entry('PostToolUse', '*')],
+    PostToolUse: [entry('PostToolUse')], // no matcher = every tool ("*" is not a valid regex)
     Stop: [entry('Stop')],
   };
 }

@@ -227,3 +227,29 @@ test('painel contém a central de notificações e o aviso pelo navegador', () =
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
   assert.doesNotThrow(() => new Function(script), 'script do painel precisa ser JS válido');
 });
+
+test('Liberar uma reserva de atenção pelo painel fecha a notificação e avisa a IA', async () => {
+  const { dir, store, agent } = makeEnv();
+  store.close();
+  const daemon = await startDaemon({ port: 0, dbPath: path.join(dir, 'bridge.db'), writeInfo: false });
+  try {
+    const base = `http://127.0.0.1:${daemon.server.address().port}`;
+    const r = executeBridgeAction(daemon.store, 'user_reserve', { sessionId: agent.id, summary: 'Ver vídeo', durationMin: 30, startAt: '+3h' });
+    executeBridgeAction(daemon.store, 'notification_respond', { id: r.notification.id, action: 'confirm' });
+    const res = await fetch(`${base}/api/ui/cancel-reservation`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base, 'x-ui-csrf': daemon.uiCsrfToken }, body: JSON.stringify({ id: r.reservation.id }) });
+    assert.equal(res.status, 200);
+    assert.notEqual(daemon.store.getNotification(r.notification.id).status, 'confirmed');
+    const inbox = daemon.store.consumePendingMessages(agent.id, {});
+    assert.ok(inbox.some((m) => m.type === 'USER_DENIED'), inbox.map((m) => m.type).join(','));
+  } finally {
+    await daemon.close();
+  }
+});
+
+test('to_notify só traz itens abertos', () => {
+  const { store, agent } = makeEnv();
+  const q = askUser(store, { sessionId: agent.id, kind: 'question', summary: 'A?' });
+  const q2 = askUser(store, { sessionId: agent.id, kind: 'question', summary: 'B?' });
+  executeBridgeAction(store, 'notification_respond', { id: q.notification.id, action: 'answer', text: 'ok' });
+  assert.deepEqual(store.listOsPendingNotifications().map((n) => n.id), [q2.notification.id]);
+});
