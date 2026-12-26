@@ -1,3 +1,5 @@
+import { planBrowserNotifications } from './notifier.mjs';
+
 export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {}) {
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -92,6 +94,22 @@ export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {
   .item { border: 1px solid var(--border); background: rgba(22,32,51,.55); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; font-size: 12px; }
   .toast { position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--ok); color: var(--text); padding: 10px 14px; border-radius: 8px; font-size: 12px; display: none; z-index: 50; }
   .spark { width: 100%; height: 34px; display: block; margin-top: 6px; }
+  .bell { position: relative; font-size: 15px; padding: 4px 10px; }
+  .bell .count { position: absolute; top: -6px; right: -6px; background: var(--err); color: #fff; border-radius: 999px; font-size: 10px; padding: 1px 5px; font-family: var(--mono); }
+  .bell .count.zero { display: none; }
+  .notif-card { border: 1px solid var(--border); border-left: 4px solid var(--agy); background: rgba(22,32,51,.55); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; font-size: 12px; }
+  .notif-card.k-reservation_request { border-left-color: var(--user); }
+  .notif-card.k-question { border-left-color: var(--agy); }
+  .notif-card.k-request { border-left-color: var(--ok); }
+  .notif-card.k-alert { border-left-color: var(--err); }
+  .notif-card.k-reminder { border-left-color: var(--warn); }
+  .notif-card.highlight { box-shadow: 0 0 0 2px var(--user); }
+  .notif-card .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+  .notif-card .summary { font-size: 13px; font-weight: 600; margin: 4px 0; }
+  .notif-card .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  .notif-card textarea { width: 100%; min-height: 44px; margin-top: 6px; }
+  .rule-row { display: grid; grid-template-columns: 24px 1.2fr .8fr 1fr 60px 30px; gap: 6px; align-items: center; margin-bottom: 6px; }
+  .gantt-block.pending { background: transparent !important; border: 2px dashed var(--user); color: var(--user); }
   .hidden { display: none !important; }
   .alert-box { margin-top: 6px; padding: 4px 8px; border-radius: 4px; background: rgba(248,113,113,.15); border: 1px solid var(--err); color: #fca5a5; font-size: 11px; }
 </style>
@@ -103,7 +121,10 @@ export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {
     Nexus Bridge <span class="muted" style="font-weight:400;">Antigravity &harr; Claude Code</span>
   </div>
   <div class="tabs">
-    <button class="tab active" id="tabMachine">🖥️ Máquina Global (__machine__)</button>
+    <button class="bell" id="notifBell" title="Notificações pendentes">🔔<span class="count zero" id="notifCount">0</span></button>
+    <button id="notifEnableBtn" class="hidden" title="Permitir avisos do navegador">Ativar avisos</button>
+    <button class="tab active" id="tabNotif">🔔 Notificações</button>
+    <button class="tab" id="tabMachine">🖥️ Máquina Global (__machine__)</button>
     <button class="tab" id="tabRepo">📁 Time / Repositório</button>
     <select id="repoSelect" class="hidden"><option value="">Carregando...</option></select>
     <button id="refreshBtn">Atualizar</button>
@@ -112,8 +133,48 @@ export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {
 </header>
 
 <div class="wrap">
+  <!-- NOTIFICATION CENTER VIEW -->
+  <div id="viewNotif">
+    <div class="two-col">
+      <div>
+        <section class="card">
+          <h2>Pendentes <span id="cntNotifPending">0</span></h2>
+          <div class="card-body" id="notifPending"></div>
+        </section>
+        <section class="card">
+          <h2>Histórico</h2>
+          <div class="card-body" id="notifHistory"></div>
+        </section>
+      </div>
+      <div>
+        <section class="card">
+          <h2>Configurar notificações</h2>
+          <div class="card-body">
+            <form id="notifSettingsForm" style="display:flex; flex-direction:column; gap:10px;">
+              <div><strong>Disponibilidade para as IAs</strong>
+                <div class="row-flex" style="margin-top:4px;">das <input type="time" id="setAvailFrom"> às <input type="time" id="setAvailTo">
+                  antecedência mínima <input type="number" id="setMinLead" min="0" max="1440" style="width:70px;"> min</div>
+              </div>
+              <div><strong>Não perturbe</strong>
+                <div class="row-flex" style="margin-top:4px;"><label><input type="checkbox" id="setQuietOn"> ativo</label>
+                  das <input type="time" id="setQuietFrom"> às <input type="time" id="setQuietTo"></div>
+              </div>
+              <div><strong>Regras: mensagens entre IAs que viram alerta</strong>
+                <div class="muted" style="font-size:11px; margin:4px 0;">tipos e times separados por vírgula; vazio = todos</div>
+                <div class="rule-row muted" style="font-size:10px;"><span>on</span><span>tipos</span><span>prioridade mín.</span><span>times</span><span>aviso</span><span></span></div>
+                <div id="rulesList"></div>
+                <button type="button" id="addRuleBtn">+ regra</button>
+              </div>
+              <button type="submit" class="primary">Salvar configurações</button>
+            </form>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
   <!-- GLOBAL MACHINE VIEW -->
-  <div id="viewMachine">
+  <div id="viewMachine" class="hidden">
     <div class="hw-grid" id="hwGrid">
       <div class="card"><div class="card-body muted">Carregando telemetria de hardware...</div></div>
     </div>
@@ -246,7 +307,8 @@ export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {
 
 <script>
 const CSRF = ${JSON.stringify(uiCsrfToken)};
-let mode = 'machine';
+let mode = 'notif';
+${planBrowserNotifications.toString()}
 let activeRepo = '';
 let ganttHours = 24;
 let sse = null;
@@ -380,6 +442,7 @@ async function refreshMachine() {
   const winEnd = winStart + ganttHours * 3600 * 1000;
   const nowPct = ((now - winStart) / (winEnd - winStart)) * 100;
   const lanes = [
+    { id: 'user', label: 'USUÁRIO' },
     ...(hw.gpus || []).map(g => ({ id: g.id, label: g.label })),
     { id: 'ram', label: 'RAM' },
     { id: 'cpu', label: 'CPU' },
@@ -398,7 +461,7 @@ async function refreshMachine() {
       const bg = teamColor(r.team_name, isUser);
       const label = (isUser ? '👤 ' : '') + r.team_name + (r.status === 'in_use' ? ' ●' : '');
       const title = label + ' (' + fmtTime(r.start_at) + ' - ' + fmtTime(r.end_at) + ') ' + (r.reason || '');
-      blocks.push('<div class="gantt-block" title="' + esc(title) + '" style="left:' + left.toFixed(2) + '%; width:' + width.toFixed(2) + '%; background:' + bg + ';">' + esc(label) + '</div>');
+      blocks.push('<div class="gantt-block' + (r.status === 'pending_user' ? ' pending' : '') + '" title="' + esc(title) + '" style="left:' + left.toFixed(2) + '%; width:' + width.toFixed(2) + '%; background:' + bg + ';">' + esc(label) + '</div>');
     }
     return '<div class="gantt-lane"><div class="gantt-label">' + esc(lane.label) + '</div><div class="gantt-track"><div class="gantt-now" style="left:' + nowPct.toFixed(2) + '%;"></div>' + blocks.join('') + '</div></div>';
   }).join('');
@@ -415,7 +478,7 @@ async function refreshMachine() {
           '<td>' + (r.owner_type === 'user' ? '<span class="badge user">USUÁRIO</span>' : '<span class="badge agy">' + esc(r.team_name) + '</span> <span class="mono muted">' + esc(r.session_id) + '</span>') + '</td>' +
           '<td><span class="badge ' + (r.status === 'in_use' ? 'ok' : 'warn') + '">' + esc(r.status) + '</span></td>' +
           '<td>' + esc(r.reason || '-') + '</td>' +
-          '<td><button class="danger" onclick="cancelRes(\'' + esc(r.id) + '\')">Liberar</button></td>' +
+          '<td><button class="danger" onclick="cancelRes(\\'' + esc(r.id) + '\\')">Liberar</button></td>' +
         '</tr>'
       ).join('');
 
@@ -495,27 +558,29 @@ async function cancelRes(id) {
 }
 window.cancelRes = cancelRes;
 
-document.getElementById('tabMachine').onclick = () => {
-  mode = 'machine';
-  document.getElementById('tabMachine').classList.add('active');
-  document.getElementById('tabRepo').classList.remove('active');
-  document.getElementById('viewMachine').classList.remove('hidden');
-  document.getElementById('viewRepo').classList.add('hidden');
-  document.getElementById('repoSelect').classList.add('hidden');
-  refreshMachine();
-};
-document.getElementById('tabRepo').onclick = async () => {
-  mode = 'repo';
-  document.getElementById('tabRepo').classList.add('active');
-  document.getElementById('tabMachine').classList.remove('active');
-  document.getElementById('viewRepo').classList.remove('hidden');
-  document.getElementById('viewMachine').classList.add('hidden');
-  document.getElementById('repoSelect').classList.remove('hidden');
-  await loadRepos();
-  refreshRepo();
-};
+const VIEWS = { notif: ['tabNotif', 'viewNotif'], machine: ['tabMachine', 'viewMachine'], repo: ['tabRepo', 'viewRepo'] };
+async function setMode(next) {
+  mode = next;
+  for (const [key, ids] of Object.entries(VIEWS)) {
+    document.getElementById(ids[0]).classList.toggle('active', key === next);
+    document.getElementById(ids[1]).classList.toggle('hidden', key !== next);
+  }
+  document.getElementById('repoSelect').classList.toggle('hidden', next !== 'repo');
+  if (next === 'repo') { await loadRepos(); refreshRepo(); }
+  else if (next === 'machine') refreshMachine();
+  else refreshNotifications();
+}
+function refreshCurrent() {
+  refreshNotifications();
+  if (mode === 'machine') refreshMachine();
+  else if (mode === 'repo') refreshRepo();
+}
+document.getElementById('tabNotif').onclick = () => setMode('notif');
+document.getElementById('notifBell').onclick = () => setMode('notif');
+document.getElementById('tabMachine').onclick = () => setMode('machine');
+document.getElementById('tabRepo').onclick = () => setMode('repo');
 document.getElementById('repoSelect').onchange = (e) => { activeRepo = e.target.value; refreshRepo(); };
-document.getElementById('refreshBtn').onclick = () => mode === 'machine' ? refreshMachine() : refreshRepo();
+document.getElementById('refreshBtn').onclick = refreshCurrent;
 document.getElementById('usrPreset').onchange = (e) => {
   document.getElementById('usrResources').classList.toggle('hidden', e.target.value !== 'custom');
 };
@@ -582,14 +647,208 @@ function connectSse() {
   sse = new EventSource('/events?repo_key=__machine__');
   sse.onopen = () => document.getElementById('liveDot').classList.remove('offline');
   sse.onerror = () => document.getElementById('liveDot').classList.add('offline');
-  sse.onmessage = () => mode === 'machine' ? refreshMachine() : refreshRepo();
+  sse.onmessage = refreshCurrent;
 }
 
+// ---------------------------------------------------------------------------
+// Notification center
+// ---------------------------------------------------------------------------
+const KIND_LABEL = { reservation_request: 'RESERVA', question: 'PERGUNTA', request: 'PEDIDO', reminder: 'LEMBRETE', alert: 'ALERTA' };
+const STATUS_BADGE = { pending: 'warn', confirmed: 'ok', answered: 'ok', done: 'ok', denied: 'err', dismissed: 'cli', expired: 'err' };
+let lastBrowserNoticeAt = -Infinity;
+let settingsLoaded = false;
+
+function notifCard(n, withActions) {
+  const res = n.reservation;
+  const when = res ? ' · ' + fmtTime(res.start_at) + '–' + fmtTime(res.end_at) + ' · ' + Math.round((res.end_at - res.start_at) / 60000) + ' min (' + esc(res.status) + ')' : '';
+  const refs = (n.refs || []).length ? '<div class="mono muted">REFS: ' + esc(n.refs.join(', ')) + '</div>' : '';
+  const action = n.action ? '<div>' + esc(n.action) + '</div>' : '';
+  const body = n.body_inline ? '<div class="muted" style="white-space:pre-wrap;">' + esc(n.body_inline) + '</div>' : '';
+  const answer = n.response_text ? '<div class="muted">Resposta: ' + esc(n.response_text) + '</div>' : '';
+  let actions = '';
+  if (withActions) {
+    const btn = (act, label, cls) => '<button type="button" class="' + (cls || '') + '" data-act="' + act + '" data-id="' + esc(n.id) + '">' + label + '</button>';
+    const timeInput = '<input class="n-time" placeholder="DD/MM HH:MM" style="width:120px;"><input class="n-dur" type="number" min="5" placeholder="min" style="width:64px;">';
+    const text = '<textarea class="n-text" placeholder="Sua resposta ou observação..."></textarea>';
+    if (n.kind === 'reservation_request' && n.status === 'pending') {
+      actions = text + '<div class="actions">' + btn('confirm', 'Confirmar', 'primary') + btn('deny', 'Negar', 'danger') + timeInput + btn('reschedule', 'Propor horário', 'user-btn') + '</div>';
+    } else if (n.kind === 'reservation_request') {
+      actions = text + '<div class="actions">' + btn('done', 'Concluído + resposta', 'primary') + timeInput + btn('reschedule', 'Remarcar', 'user-btn') + btn('cancel', 'Cancelar', 'danger') + '</div>';
+    } else if (n.kind === 'question') {
+      actions = text + '<div class="actions">' + btn('answer', 'Responder', 'primary') + '</div>';
+    } else if (n.kind === 'request') {
+      actions = text + '<div class="actions">' + btn('done', 'Feito', 'primary') + btn('refuse', 'Recusar', 'danger') + '</div>';
+    } else {
+      actions = '<div class="actions">' + btn('dismiss', 'Dispensar') + '</div>';
+    }
+  }
+  return '<div class="notif-card k-' + esc(n.kind) + '" id="card-' + esc(n.id) + '">' +
+    '<div class="head"><span class="badge user">' + (KIND_LABEL[n.kind] || esc(n.kind)) + '</span>' +
+    '<span class="badge ' + (STATUS_BADGE[n.status] || 'cli') + '">' + esc(n.status) + '</span>' +
+    '<span class="mono muted">' + esc(n.from_team || '-') + ' · ' + esc(n.from_session || '-') + when + '</span>' +
+    '<span class="mono muted" style="margin-left:auto;">#' + esc(n.id) + ' · ' + fmtTime(n.created_at) + '</span></div>' +
+    '<div class="summary">' + esc(n.summary) + '</div>' + action + refs + body + answer + actions + '</div>';
+}
+
+async function refreshNotifications() {
+  let pend, all;
+  try {
+    [pend, all] = await Promise.all([
+      fetch('/api/notifications?status=pending').then(r => r.json()),
+      fetch('/api/notifications?status=all').then(r => r.json()),
+    ]);
+  } catch { return; }
+  const count = pend.pending_count || 0;
+  const countEl = document.getElementById('notifCount');
+  countEl.textContent = count;
+  countEl.classList.toggle('zero', count === 0);
+  document.title = (count > 0 ? '(' + count + ') ' : '') + 'Nexus';
+  document.getElementById('cntNotifPending').textContent = count;
+  const openIds = new Set();
+  const openItems = (all.notifications || []).filter(n => n.status === 'pending' || n.status === 'confirmed');
+  openItems.forEach(n => openIds.add(n.id));
+  const pendingEl = document.getElementById('notifPending');
+  const typing = pendingEl.contains(document.activeElement) && (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'INPUT');
+  const pendingHtml = openItems.length ? openItems.map(n => notifCard(n, true)).join('') : '<div class="muted">Nada pendente com você.</div>';
+  if (!typing && pendingEl.dataset.rendered !== pendingHtml) {
+    pendingEl.innerHTML = pendingHtml;
+    pendingEl.dataset.rendered = pendingHtml;
+  }
+  const history = (all.notifications || []).filter(n => !openIds.has(n.id)).slice(0, 50);
+  const historyEl = document.getElementById('notifHistory');
+  const historyHtml = history.length ? history.map(n => notifCard(n, false)).join('') : '<div class="muted">Sem histórico.</div>';
+  if (historyEl.dataset.rendered !== historyHtml) {
+    historyEl.innerHTML = historyHtml;
+    historyEl.dataset.rendered = historyHtml;
+  }
+  applyHash();
+  announce(pend.to_notify || [], Boolean(pend.quiet_now));
+  if (!settingsLoaded) loadSettings();
+}
+
+function updateEnableBtn() {
+  const btn = document.getElementById('notifEnableBtn');
+  const supported = 'Notification' in window;
+  btn.classList.toggle('hidden', !supported || Notification.permission === 'granted');
+  if (supported && Notification.permission === 'denied') { btn.textContent = 'Avisos bloqueados no navegador'; btn.disabled = true; }
+}
+document.getElementById('notifEnableBtn').onclick = async () => {
+  if (!('Notification' in window)) return;
+  await Notification.requestPermission();
+  updateEnableBtn();
+  refreshNotifications();
+};
+
+async function announce(toNotify, quiet) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const plan = planBrowserNotifications({ pending: toNotify, quiet, lastShownAt: lastBrowserNoticeAt, now: Date.now(), minIntervalMs: 5000 });
+  for (const item of plan.show) {
+    const notice = new Notification(item.title, { body: item.body, tag: item.tag });
+    notice.onclick = () => { window.focus(); location.hash = item.hash || '#notif'; setMode('notif'); notice.close(); };
+    lastBrowserNoticeAt = Date.now();
+  }
+  if (plan.markIds.length) {
+    await fetch('/api/ui/notifications/mark-notified', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-ui-csrf': CSRF },
+      body: JSON.stringify({ ids: plan.markIds }),
+    }).catch(() => {});
+  }
+}
+
+function applyHash() {
+  const m = location.hash.match(/^#n=(n_[0-9a-f]+)$/);
+  if (!m) return;
+  if (mode !== 'notif') { setMode('notif'); return; }
+  const el = document.getElementById('card-' + m[1]);
+  if (el && !el.classList.contains('highlight')) {
+    el.classList.add('highlight');
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+window.addEventListener('hashchange', applyHash);
+
+document.getElementById('notifPending').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const card = btn.closest('.notif-card');
+  const text = (card.querySelector('.n-text')?.value || '').trim();
+  const time = (card.querySelector('.n-time')?.value || '').trim();
+  const dur = Number(card.querySelector('.n-dur')?.value || 0) || null;
+  let act = btn.dataset.act;
+  let payloadText = text;
+  if (act === 'refuse') { act = 'answer'; payloadText = 'Recusado' + (text ? ': ' + text : ''); }
+  if (act === 'reschedule' && !time) { showToast('Informe o novo horário (DD/MM HH:MM).', true); return; }
+  const res = await fetch('/api/ui/notifications/respond', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-ui-csrf': CSRF },
+    body: JSON.stringify({ id: btn.dataset.id, action: act, text: payloadText, start_at: time || null, duration_min: dur }),
+  }).then(r => r.json());
+  if (res.ok) { showToast('#' + btn.dataset.id + ' → ' + res.result.notification.status); refreshNotifications(); }
+  else showToast(res.error || 'Erro', true);
+});
+
+function ruleRow(rule) {
+  const opts = ['', 'low', 'normal', 'high', 'urgent'].map(p => '<option value="' + p + '"' + ((rule.min_priority || '') === p ? ' selected' : '') + '>' + (p || 'qualquer') + '</option>').join('');
+  return '<div class="rule-row" data-rule-id="' + esc(rule.id || ('r' + Date.now())) + '">' +
+    '<input type="checkbox" class="r-on"' + (rule.enabled !== false ? ' checked' : '') + '>' +
+    '<input class="r-types" value="' + esc((rule.types || []).join(', ')) + '" placeholder="BLOCKER, REVIEW_REQ">' +
+    '<select class="r-prio">' + opts + '</select>' +
+    '<input class="r-teams" value="' + esc((rule.teams || []).join(', ')) + '" placeholder="todos">' +
+    '<label><input type="checkbox" class="r-os"' + (rule.os_notify !== false ? ' checked' : '') + '> aviso</label>' +
+    '<button type="button" class="danger r-del">×</button></div>';
+}
+const splitList = (v) => String(v || '').split(',').map(x => x.trim()).filter(Boolean);
+
+async function loadSettings() {
+  const st = await fetch('/api/notification-settings').then(r => r.json()).catch(() => null);
+  if (!st) return;
+  settingsLoaded = true;
+  document.getElementById('setAvailFrom').value = st.availability.from;
+  document.getElementById('setAvailTo').value = st.availability.to;
+  document.getElementById('setMinLead').value = st.min_lead_min;
+  document.getElementById('setQuietOn').checked = Boolean(st.quiet_hours.enabled);
+  document.getElementById('setQuietFrom').value = st.quiet_hours.from;
+  document.getElementById('setQuietTo').value = st.quiet_hours.to;
+  document.getElementById('rulesList').innerHTML = (st.notification_rules || []).map(ruleRow).join('');
+}
+document.getElementById('addRuleBtn').onclick = () => {
+  document.getElementById('rulesList').insertAdjacentHTML('beforeend', ruleRow({ id: 'r' + Date.now(), enabled: true, types: [], teams: [], os_notify: true }));
+};
+document.getElementById('rulesList').addEventListener('click', (e) => {
+  if (e.target.classList.contains('r-del')) e.target.closest('.rule-row').remove();
+});
+document.getElementById('notifSettingsForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const rules = [...document.querySelectorAll('#rulesList .rule-row')].map(row => ({
+    id: row.dataset.ruleId,
+    enabled: row.querySelector('.r-on').checked,
+    types: splitList(row.querySelector('.r-types').value).map(t => t.toUpperCase()),
+    min_priority: row.querySelector('.r-prio').value || null,
+    teams: splitList(row.querySelector('.r-teams').value),
+    scopes: [],
+    os_notify: row.querySelector('.r-os').checked,
+  }));
+  const res = await fetch('/api/ui/notification-settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-ui-csrf': CSRF },
+    body: JSON.stringify({
+      availability: { from: document.getElementById('setAvailFrom').value, to: document.getElementById('setAvailTo').value },
+      min_lead_min: Number(document.getElementById('setMinLead').value) || 0,
+      quiet_hours: { enabled: document.getElementById('setQuietOn').checked, from: document.getElementById('setQuietFrom').value, to: document.getElementById('setQuietTo').value },
+      notification_rules: rules,
+    }),
+  }).then(r => r.json());
+  if (res.ok) showToast('Configurações salvas.');
+  else showToast(res.error || 'Erro ao salvar', true);
+};
+
 (async () => {
+  updateEnableBtn();
   await loadRepos();
-  await refreshMachine();
+  await refreshNotifications();
   connectSse();
-  setInterval(() => mode === 'machine' ? refreshMachine() : refreshRepo(), 3000);
+  setInterval(refreshCurrent, 3000);
 })();
 </script>
 </body>

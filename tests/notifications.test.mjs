@@ -9,6 +9,7 @@ import { BridgeStore } from '../src/store.mjs';
 import { askUser, isQuietNow } from '../src/user-center.mjs';
 import { executeBridgeAction, startDaemon } from '../src/daemon.mjs';
 import { createMcpHandler } from '../src/mcp-server.mjs';
+import { renderDashboardHtml } from '../src/dashboard.mjs';
 import { planBrowserNotifications } from '../src/notifier.mjs';
 
 const BRIDGE_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'bridge.mjs');
@@ -212,4 +213,17 @@ test('CLI lista e responde notificações', () => {
   const bad = spawnSync(process.execPath, [BRIDGE_BIN, 'respond', '--id', q.notification.id, '--answer', 'x', '--dismiss'], { env, encoding: 'utf8' });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /Usage: bridge respond/);
+});
+
+test('painel contém a central de notificações e o aviso pelo navegador', () => {
+  const html = renderDashboardHtml({ defaultPort: 7899, uiCsrfToken: 'abc' });
+  for (const id of ['notifBell', 'notifCount', 'notifEnableBtn', 'tabNotif', 'viewNotif', 'notifPending', 'notifHistory', 'notifSettingsForm']) {
+    assert.ok(html.includes(`id="${id}"`), id);
+  }
+  assert.ok(html.includes('/api/ui/notifications/respond'));
+  assert.ok(html.includes('/api/ui/notifications/mark-notified'));
+  assert.ok(html.includes('function planBrowserNotifications('));
+  assert.ok(html.includes("label: 'USUÁRIO'"));
+  const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+  assert.doesNotThrow(() => new Function(script), 'script do painel precisa ser JS válido');
 });
