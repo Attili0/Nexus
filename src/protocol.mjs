@@ -18,6 +18,12 @@ export const MSG_TYPES = Object.freeze([
   'RESOURCE_CHALLENGE',
   'RESOURCE_REMINDER',
   'USER_PREEMPTION',
+  'USER_REQUEST',
+  'USER_CONFIRMED',
+  'USER_DENIED',
+  'USER_RESCHEDULED',
+  'USER_EXPIRED',
+  'USER_TIMEOUT',
 ]);
 
 export const PRIORITIES = Object.freeze(['low', 'normal', 'high', 'urgent']);

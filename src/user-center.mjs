@@ -1,0 +1,356 @@
+/**
+ * User center: AIs request the user's time, ask questions and make requests;
+ * the user confirms, denies, reschedules or answers. Answers travel back as
+ * regular bridge messages (`reply_to` = origin message id).
+ *
+ * Every function receives a BridgeStore instance (no import of store.mjs here,
+ * so store.mjs can import this module without a cycle).
+ */
+import { generateId } from './protocol.mjs';
+import {
+  AGENT_PRIORITY_LEVEL,
+  checkWindowCapacity,
+  findEarliestUserSlot,
+  formatLocalShort,
+  parseTimeInput,
+  USER_RESOURCE,
+} from './resources.mjs';
+
+export const USER_SESSION_ID = 'user-owner';
+const OPEN_STATUSES = ['pending', 'confirmed'];
+const USER_REQ = Object.freeze({ resource: USER_RESOURCE, kind: 'user', amount: 1, capacity: 1, unit: 'slot' });
+
+function fail(code, detail) {
+  const err = new Error(`${code}: ${detail}`);
+  err.code = code;
+  return err;
+}
+
+function requireSession(store, sessionId) {
+  const session = sessionId ? store.getSession(sessionId) : null;
+  if (!session) throw fail('UNKNOWN_SESSION', `session "${sessionId}" is not registered.`);
+  return session;
+}
+
+function teamOf(session) {
+  if (session.team_name) return session.team_name;
+  const m = String(session.repo_key || '').match(/^(.+)-[0-9a-f]{12}$/);
+  return m ? m[1] : session.repo_key;
+}
+
+function windowLabel(res) {
+  return `${formatLocalShort(res.start_at)}-${formatLocalShort(res.end_at)}`;
+}
+
+function sendToAgent(store, notification, { type, priority = 'high', summary, action = '', body = '', replyTo = null }) {
+  const target = notification.from_session ? store.getSession(notification.from_session) : null;
+  if (!target) return null;
+  try {
+    return store.sendMessage({
+      repoPath: target.repo_root,
+      fromSessionId: USER_SESSION_ID,
+      fromEngine: 'cli',
+      to: target.id,
+      scope: 'cross-team',
+      type,
+      priority,
+      summary,
+      action,
+      body,
+      replyTo,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function createOrigin(store, session, { kind, summary, action, refs, body, priority, nowMs }) {
+  const msg = store.insertUserBoundMessage({
+    fromSession: session.id,
+    fromTeam: teamOf(session),
+    repoKey: session.repo_key,
+    repoRoot: session.repo_root,
+    type: 'USER_REQUEST',
+    priority,
+    summary,
+    action,
+    refs,
+    body,
+    nowMs,
+  });
+  return {
+    msg,
+    notificationFields: {
+      kind,
+      from_session: session.id,
+      from_team: teamOf(session),
+      repo_key: session.repo_key,
+      priority: msg.priority,
+      summary: msg.summary,
+      action: msg.action || null,
+      refs: msg.refs,
+      body_inline: msg.body_inline || null,
+      artifact_path: msg.artifact_path || null,
+      origin_msg_id: msg.id,
+      created_at: nowMs,
+    },
+  };
+}
+
+/**
+ * AI asks for a block of the user's time. Starts as `pending_user` until the user decides.
+ */
+export function requestUserReservation(store, {
+  sessionId,
+  summary,
+  action = '',
+  refs = [],
+  body = '',
+  durationMin,
+  startAt = 'auto',
+  priority = 'normal',
+  nowMs = Date.now(),
+}) {
+  const session = requireSession(store, sessionId);
+  if (!String(summary || '').trim()) throw fail('EMPTY_SUMMARY', 'summary is required.');
+  const minutes = Number(durationMin);
+  if (!Number.isFinite(minutes) || minutes <= 0) throw fail('INVALID_DURATION', 'duration_min must be > 0.');
+  const durationMs = Math.round(minutes * 60000);
+
+  store.advanceUserReservations?.(nowMs);
+  const settings = store.getUserSettings();
+  const requested = parseTimeInput(startAt, nowMs);
+  const slot = findEarliestUserSlot({
+    earliestStartMs: requested ?? nowMs,
+    durationMs,
+    existingReservations: store.listReservations({ activeOnly: true }),
+    availability: settings.availability,
+    quietHours: settings.quiet_hours,
+    minLeadMin: settings.min_lead_min,
+    nowMs,
+  });
+
+  const resId = generateId('ur');
+  store.db.prepare(`
+    INSERT INTO resource_reservations (
+      id, owner_type, priority_level, session_id, repo_key, repo_root, team_name,
+      resources_json, status, start_at, end_at, duration_ms, reason, env_hint,
+      challenged_at, notified_start_soon, notified_end_soon, created_at, updated_at
+    ) VALUES (?, 'agent', ?, ?, ?, ?, ?, ?, 'pending_user', ?, ?, ?, ?, '', NULL, 0, 0, ?, ?)
+  `).run(
+    resId, AGENT_PRIORITY_LEVEL, session.id, session.repo_key, session.repo_root, teamOf(session),
+    JSON.stringify([USER_REQ]), slot.startAt, slot.endAt, durationMs, String(summary).trim(), nowMs, nowMs,
+  );
+
+  const origin = createOrigin(store, session, { kind: 'reservation_request', summary, action, refs, body, priority, nowMs });
+  const notification = store.insertNotification({ ...origin.notificationFields, reservation_id: resId });
+  return {
+    reservation: store.getReservation(resId),
+    notification,
+    origin_msg_id: origin.msg.id,
+    adjusted: requested !== null && slot.adjusted,
+  };
+}
+
+/**
+ * AI asks a question (`kind: 'question'`) or makes a request (`kind: 'request'`) without a time slot.
+ */
+export function askUser(store, {
+  sessionId,
+  kind = 'question',
+  summary,
+  action = '',
+  refs = [],
+  body = '',
+  priority = 'normal',
+  nowMs = Date.now(),
+}) {
+  const session = requireSession(store, sessionId);
+  if (kind !== 'question' && kind !== 'request') throw fail('INVALID_KIND', 'kind must be "question" or "request".');
+  if (!String(summary || '').trim()) throw fail('EMPTY_SUMMARY', 'summary is required.');
+  const origin = createOrigin(store, session, { kind, summary, action, refs, body, priority, nowMs });
+  const notification = store.insertNotification(origin.notificationFields);
+  return { notification, origin_msg_id: origin.msg.id };
+}
+
+function requireNotification(store, id) {
+  const n = store.getNotification(id);
+  if (!n) throw fail('NOT_FOUND', `notification "${id}" not found.`);
+  return n;
+}
+
+function requireOpen(n) {
+  if (!OPEN_STATUSES.includes(n.status)) {
+    throw fail('NOTIFICATION_CLOSED', `notification #${n.id} is already ${n.status}.`);
+  }
+}
+
+function setReservation(store, resId, fields, nowMs) {
+  const cols = Object.keys(fields);
+  store.db.prepare(`UPDATE resource_reservations SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
+    .run(...cols.map((c) => fields[c]), nowMs, resId);
+  return store.getReservation(resId);
+}
+
+function completeReservationIfActive(store, res, nowMs) {
+  if (res && ['pending_user', 'scheduled', 'in_use'].includes(res.status)) {
+    return setReservation(store, res.id, { status: 'completed' }, nowMs);
+  }
+  return res;
+}
+
+/**
+ * The user acts on a notification from the dashboard or CLI.
+ * action: confirm | deny | reschedule | cancel | answer | done | dismiss
+ */
+export function respondToNotification(store, { id, action, text = '', startAt = null, durationMin = null, nowMs = Date.now() }) {
+  store.advanceUserReservations?.(nowMs);
+  const n = requireNotification(store, id);
+  requireOpen(n);
+  let res = n.reservation_id ? store.getReservation(n.reservation_id) : null;
+  const note = String(text || '').trim();
+  const messages = [];
+  const isReservation = n.kind === 'reservation_request';
+  const invalid = () => fail('INVALID_ACTION', `"${action}" is not valid for ${n.kind} #${n.id} (${n.status}).`);
+  let nextStatus = n.status;
+
+  switch (action) {
+    case 'confirm': {
+      if (!isReservation || n.status !== 'pending' || res?.status !== 'pending_user') throw invalid();
+      res = setReservation(store, res.id, { status: 'scheduled' }, nowMs);
+      nextStatus = 'confirmed';
+      messages.push(sendToAgent(store, n, {
+        type: 'USER_CONFIRMED',
+        summary: `Usuário confirmou #${res.id}: ${windowLabel(res)}`,
+        action: 'Prepare o material; o usuário trabalhará no horário confirmado.',
+      }));
+      break;
+    }
+    case 'deny': {
+      if (!isReservation || n.status !== 'pending' || !res) throw invalid();
+      res = setReservation(store, res.id, { status: 'denied' }, nowMs);
+      nextStatus = 'denied';
+      messages.push(sendToAgent(store, n, {
+        type: 'USER_DENIED',
+        summary: `Usuário negou #${res.id}${note ? `: ${note}` : ''}`,
+        action: 'Não conte com este horário; replaneje ou pergunte outra coisa.',
+      }));
+      break;
+    }
+    case 'reschedule': {
+      if (!isReservation || !res || !['pending_user', 'scheduled', 'in_use'].includes(res.status)) throw invalid();
+      const newStart = parseTimeInput(startAt, nowMs);
+      if (newStart === null) throw fail('INVALID_TIME', 'start_at is required to reschedule.');
+      const durationMs = durationMin ? Math.round(Number(durationMin) * 60000) : res.duration_ms;
+      if (!Number.isFinite(durationMs) || durationMs <= 0) throw fail('INVALID_DURATION', 'duration_min must be > 0.');
+      const check = checkWindowCapacity({
+        requests: [USER_REQ],
+        startAt: newStart,
+        endAt: newStart + durationMs,
+        existingReservations: store.listReservations({ activeOnly: true }),
+        caps: {},
+        ignoreId: res.id,
+      });
+      if (!check.ok) {
+        throw fail('USER_SLOT_CONFLICT', `you already have ${check.conflicts.flatMap((c) => c.holders).join(', ')} in that window.`);
+      }
+      res = setReservation(store, res.id, {
+        status: 'scheduled',
+        start_at: newStart,
+        end_at: newStart + durationMs,
+        duration_ms: durationMs,
+        notified_start_soon: 0,
+        notified_end_soon: 0,
+      }, nowMs);
+      nextStatus = 'confirmed';
+      messages.push(sendToAgent(store, n, {
+        type: 'USER_RESCHEDULED',
+        summary: `Usuário remarcou #${res.id} para ${windowLabel(res)}${note ? ` (${note})` : ''}`,
+        action: 'Se o novo horário não servir, cancele com bridge_user({ op: "cancel" }).',
+      }));
+      break;
+    }
+    case 'cancel': {
+      if (!isReservation || !res) throw invalid();
+      res = setReservation(store, res.id, { status: 'cancelled' }, nowMs);
+      nextStatus = 'dismissed';
+      messages.push(sendToAgent(store, n, {
+        type: 'USER_DENIED',
+        summary: `Reserva #${res.id} cancelada pelo usuário${note ? `: ${note}` : ''}`,
+      }));
+      break;
+    }
+    case 'answer':
+    case 'done': {
+      const allowed = n.kind === 'question' || n.kind === 'request' || (isReservation && n.status === 'confirmed');
+      if (!allowed) throw invalid();
+      nextStatus = action === 'answer' ? 'answered' : 'done';
+      const label = action === 'answer' ? 'Resposta do usuário' : 'Usuário concluiu';
+      const msg = sendToAgent(store, n, {
+        type: 'ANSWER',
+        priority: 'high',
+        summary: `${label}: ${note || n.summary}`.slice(0, 320),
+        body: note.length > 300 ? note : '',
+        replyTo: n.origin_msg_id,
+      });
+      messages.push(msg);
+      res = completeReservationIfActive(store, res, nowMs);
+      store.updateNotification(n.id, { reply_msg_id: msg?.msg_id || null });
+      break;
+    }
+    case 'dismiss': {
+      if (n.kind !== 'alert' && n.kind !== 'reminder') throw invalid();
+      nextStatus = 'dismissed';
+      break;
+    }
+    default:
+      throw fail('INVALID_ACTION', `unknown action "${action}".`);
+  }
+
+  const notification = store.updateNotification(n.id, {
+    status: nextStatus,
+    response_text: note || null,
+    responded_at: nowMs,
+    updated_at: nowMs,
+  });
+  return { notification, reservation: res, messages: messages.filter(Boolean) };
+}
+
+function requireOwner(n, sessionId) {
+  if (n.from_session !== sessionId) throw fail('NOT_OWNER', `notification #${n.id} belongs to ${n.from_session}.`);
+}
+
+/** The AI marks an item resolved after the user answered in the tool's own chat. */
+export function resolveNotification(store, { sessionId, notificationId, answerSummary = '', nowMs = Date.now() }) {
+  const n = requireNotification(store, notificationId);
+  requireOwner(n, sessionId);
+  requireOpen(n);
+  const res = n.reservation_id ? store.getReservation(n.reservation_id) : null;
+  completeReservationIfActive(store, res, nowMs);
+  return store.updateNotification(n.id, {
+    status: n.kind === 'question' ? 'answered' : 'done',
+    response_text: String(answerSummary || '').trim() || '(respondido no chat da ferramenta)',
+    responded_at: nowMs,
+    updated_at: nowMs,
+  });
+}
+
+/** The AI withdraws something it asked for. */
+export function cancelUserItem(store, { sessionId, notificationId, nowMs = Date.now() }) {
+  const n = requireNotification(store, notificationId);
+  requireOwner(n, sessionId);
+  requireOpen(n);
+  const res = n.reservation_id ? store.getReservation(n.reservation_id) : null;
+  if (res && ['pending_user', 'scheduled', 'in_use'].includes(res.status)) {
+    setReservation(store, res.id, { status: 'cancelled' }, nowMs);
+  }
+  return store.updateNotification(n.id, { status: 'dismissed', responded_at: nowMs, updated_at: nowMs });
+}
+
+/** Items (optionally of one session) with their reservation attached. */
+export function listUserItems(store, { sessionId = null, status = 'all', limit = 100 } = {}) {
+  return store.listNotifications({ status, sessionId, limit }).map((n) => ({
+    ...n,
+    reservation: n.reservation_id ? store.getReservation(n.reservation_id) : null,
+  }));
+}

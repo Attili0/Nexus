@@ -375,6 +375,44 @@ export class BridgeStore {
     return this.db.prepare(sql).all(...args, Math.max(1, Math.min(500, Number(limit) || 100))).map(hydrateNotification);
   }
 
+  /**
+   * Record a message addressed to the user (`to_session = 'user-owner'`). It is
+   * delivered immediately (the user reads it through the notification center) and
+   * serves as the `reply_to` anchor for the user's answer.
+   */
+  insertUserBoundMessage({ fromSession, fromTeam, repoKey, repoRoot, type = 'USER_REQUEST', priority = 'normal', summary, action = '', refs = [], body = '', nowMs = Date.now() }) {
+    const msgId = generateId('m');
+    const payload = preparePayload({ msgId, repoRoot, summary, action, refs, body });
+    const cleanType = sanitizeMsgType(type);
+    const cleanPriority = sanitizePriority(priority);
+    const compact = formatCompactMessage({
+      id: msgId, from_session: fromSession, type: cleanType, priority: cleanPriority,
+      summary: payload.summary, action: payload.action, refs: payload.refs, body_inline: payload.bodyInline,
+    });
+    const metrics = computeWireMetrics(payload.rawBytes, compact);
+    this.db.prepare(`
+      INSERT INTO messages (
+        id, repo_key, scope, from_session, from_team, to_session, to_team, reply_to, task_id,
+        type, priority, summary, action, refs_json, body_inline,
+        artifact_path, raw_bytes, wire_bytes, status, created_at, delivered_at
+      ) VALUES (?, ?, 'cross-team', ?, ?, 'user-owner', 'user', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'delivered', ?, ?)
+    `).run(
+      msgId, repoKey, fromSession, fromTeam || null, cleanType, cleanPriority, payload.summary,
+      payload.action || null, JSON.stringify(payload.refs), payload.bodyInline || null, payload.artifactPath,
+      metrics.rawBytes, metrics.wireBytes, nowMs, nowMs,
+    );
+    return {
+      id: msgId,
+      type: cleanType,
+      priority: cleanPriority,
+      summary: payload.summary,
+      action: payload.action,
+      refs: payload.refs,
+      body_inline: payload.bodyInline,
+      artifact_path: payload.artifactPath,
+    };
+  }
+
   listOsPendingNotifications() {
     return this.db.prepare('SELECT * FROM notifications WHERE os_notified_at IS NULL ORDER BY created_at ASC, rowid ASC').all().map(hydrateNotification);
   }
