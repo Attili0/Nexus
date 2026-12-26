@@ -490,7 +490,7 @@ async function main() {
 
     case 'help':
     default: {
-      console.log(`Nexus Bridge (agy-claude-bridge) — Antigravity <-> Claude Code
+      console.log(`Nexus Bridge (agy-claude-bridge) — Antigravity · Claude Code · Codex
 
 Usage:
   bridge install --repo <path> | --global [--home <dir>] [--dry-run]

@@ -68,6 +68,7 @@ export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {
   .badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-family: var(--mono); font-size: 10px; font-weight: 700; margin-right: 4px; }
   .badge.agy { background: rgba(96,165,250,.18); color: var(--agy); }
   .badge.claude { background: rgba(245,158,11,.18); color: var(--cc); }
+  .badge.codex { background: rgba(16,185,129,.18); color: #10b981; }
   .badge.user { background: rgba(251,191,36,.25); color: var(--user); border: 1px solid rgba(251,191,36,.5); }
   .badge.ok { background: rgba(52,211,153,.18); color: var(--ok); }
   .badge.warn { background: rgba(251,146,60,.18); color: var(--warn); }
@@ -118,7 +119,7 @@ export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {
 <header>
   <div class="brand">
     <span class="dot" id="liveDot"></span>
-    Nexus Bridge <span class="muted" style="font-weight:400;">Antigravity &harr; Claude Code</span>
+    Nexus Bridge <span class="muted" style="font-weight:400;">Antigravity &middot; Claude Code &middot; Codex</span>
   </div>
   <div class="tabs">
     <button class="bell" id="notifBell" title="Notificações pendentes">🔔<span class="count zero" id="notifCount">0</span></button>
@@ -313,6 +314,9 @@ let activeRepo = '';
 let ganttHours = 24;
 let sse = null;
 
+function engineBadge(engine) {
+  return engine === 'antigravity' ? 'agy' : engine === 'claude' ? 'claude' : engine === 'codex' ? 'codex' : 'cli';
+}
 function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function fmtTime(ts) {
   const d = new Date(ts);
@@ -497,7 +501,7 @@ async function refreshMachine() {
     : teams.map(t =>
         '<div class="item"><div class="row-flex" style="justify-content:space-between;"><strong>team:' + esc(t.team_name) + '</strong><span class="muted mono">' + t.sessions.length + ' sessões</span></div>' +
         '<div class="muted mono" style="font-size:10px;">' + esc(t.repo_root) + '</div>' +
-        '<div style="margin-top:4px;">' + t.sessions.map(s => '<span class="badge ' + (s.engine === 'antigravity' ? 'agy' : 'claude') + '">' + esc(s.id) + '</span>').join('') + '</div></div>'
+        '<div style="margin-top:4px;">' + t.sessions.map(s => '<span class="badge ' + engineBadge(s.engine) + '">' + esc(s.id) + '</span>').join('') + '</div></div>'
       ).join('');
 
   const teamSel = document.getElementById('msgTargetTeam');
@@ -535,7 +539,7 @@ async function refreshRepo() {
   const s = await fetch('/api/snapshot?repo_key=' + encodeURIComponent(activeRepo)).then(r => r.json());
   document.getElementById('cntSessions').textContent = (s.sessions || []).length;
   document.getElementById('sessionsList').innerHTML = (s.sessions || []).map(x =>
-    '<div class="item"><span class="badge ' + (x.engine === 'antigravity' ? 'agy' : 'claude') + '">' + esc(x.engine) + '</span> <strong class="mono">' + esc(x.id) + '</strong>' + (x.paired_with ? ' <span class="badge ok">paired:' + esc(x.paired_with) + '</span>' : '') + '</div>'
+    '<div class="item"><span class="badge ' + engineBadge(x.engine) + '">' + esc(x.engine) + '</span> <strong class="mono">' + esc(x.id) + '</strong>' + (x.paired_with ? ' <span class="badge ok">paired:' + esc(x.paired_with) + '</span>' : '') + '</div>'
   ).join('') || '<div class="muted">Vazio.</div>';
   document.getElementById('cntLocks').textContent = (s.locks || []).length;
   document.getElementById('locksList').innerHTML = (s.locks || []).map(l => '<div class="item mono">' + esc(l.pattern) + ' @ ' + esc(l.session_id) + '</div>').join('') || '<div class="muted">Vazio.</div>';

@@ -7,6 +7,9 @@ import { evaluateHook, extractApplyPatchPaths } from '../src/hooks.mjs';
 import { resolveRepoInfo } from '../src/paths.mjs';
 import { deriveSessionId } from '../src/protocol.mjs';
 import { BridgeStore } from '../src/store.mjs';
+import { executeBridgeAction } from '../src/daemon.mjs';
+import { createMcpHandler } from '../src/mcp-server.mjs';
+import { renderDashboardHtml } from '../src/dashboard.mjs';
 
 function makeEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-codex-'));
@@ -47,4 +50,33 @@ test('Codex: SessionStart injeta banner cdx-, PreToolUse nega patch com arquivo 
   const stop = evaluateHook({ engine: 'codex', event: 'Stop', dbPath, payload: { session_id: 'thr_abc12345', cwd: repo, stop_hook_active: false } });
   assert.equal(stop.decision, 'block');
   assert.match(stop.reason, /oi\?/);
+});
+
+async function mcpCall(h, name, args) {
+  const res = await h.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+  return { text: res.result.content[0].text, isError: res.result.isError };
+}
+
+test('MCP codex recusa adivinhar entre duas sessões', async () => {
+  const { store, repo } = makeEnv();
+  const client = { call: async (a, p) => executeBridgeAction(store, a, p), wait: async () => ({}) };
+  store.registerSession({ sessionId: 'cdx-aaaa1111', engine: 'codex', repoPath: repo });
+  const single = createMcpHandler({ client, engine: 'codex', defaultRepoPath: repo });
+  const one = await mcpCall(single, 'bridge_inbox', {});
+  assert.equal(one.isError, false);
+  store.registerSession({ sessionId: 'cdx-bbbb2222', engine: 'codex', repoPath: repo });
+  const h = createMcpHandler({ client, engine: 'codex', defaultRepoPath: repo });
+  const res = await mcpCall(h, 'bridge_inbox', {});
+  assert.equal(res.isError, true);
+  assert.match(res.text, /AMBIGUOUS_SESSION:.*cdx-aaaa1111.*cdx-bbbb2222/s);
+  const ok = await mcpCall(h, 'bridge_inbox', { session_id: 'cdx-aaaa1111' });
+  assert.equal(ok.isError, false);
+  const after = await mcpCall(h, 'bridge_inbox', {});
+  assert.equal(after.isError, false, 'depois de escolher, a sessão fica vinculada');
+});
+
+test('painel mostra selo próprio para sessões codex', () => {
+  const html = renderDashboardHtml({});
+  assert.ok(html.includes('.badge.codex'));
+  assert.ok(html.includes("engineBadge("));
 });

@@ -233,6 +233,15 @@ export function createMcpHandler({
     const repo = resolveRepoInfo(repoPath);
 
     let sessionId = args.session_id || boundSessionId;
+    if (!sessionId && engine === 'codex') {
+      // Codex passes no session id to MCP servers: never guess between parallel Codex sessions.
+      const active = (await client.call('list_sessions', { repoKey: repo.repoKey }))
+        .filter((s) => s.engine === 'codex' && s.status !== 'offline');
+      if (active.length > 1) {
+        throw new Error(`AMBIGUOUS_SESSION: ${active.length} active Codex sessions in this repo (${active.map((s) => s.id).sort().join(', ')}). Pass session_id from your [NEXUS BRIDGE] banner.`);
+      }
+      if (active.length === 1) sessionId = active[0].id;
+    }
     if (!sessionId) {
       const latest = await client.call('get_latest_session', { repoKey: repo.repoKey, engine });
       sessionId = latest?.id || deriveSessionId(engine, null);
