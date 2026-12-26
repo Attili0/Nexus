@@ -10,6 +10,7 @@ import { BridgeStore } from '../src/store.mjs';
 import { executeBridgeAction } from '../src/daemon.mjs';
 import { createMcpHandler } from '../src/mcp-server.mjs';
 import { renderDashboardHtml } from '../src/dashboard.mjs';
+import { installGlobal, installRepo, runDoctor, uninstallGlobal, uninstallRepo } from '../src/installer.mjs';
 
 function makeEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-codex-'));
@@ -79,4 +80,63 @@ test('painel mostra selo próprio para sessões codex', () => {
   const html = renderDashboardHtml({});
   assert.ok(html.includes('.badge.codex'));
   assert.ok(html.includes("engineBadge("));
+});
+
+test('instalação Codex no repo é não destrutiva e reversível', () => {
+  const { repo } = makeEnv();
+  fs.mkdirSync(path.join(repo, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.codex', 'config.toml'), 'model = "gpt-5"\n');
+  fs.writeFileSync(path.join(repo, '.codex', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo meu' }] }] } }));
+  fs.writeFileSync(path.join(repo, 'AGENTS.md'), '# Regras do projeto\n');
+  installRepo(repo); installRepo(repo); // idempotente
+  const toml = fs.readFileSync(path.join(repo, '.codex', 'config.toml'), 'utf8');
+  assert.ok(toml.startsWith('model = "gpt-5"'));
+  assert.equal(toml.match(/\[mcp_servers\.agy-claude-bridge\]/g).length, 1);
+  assert.match(toml, /"mcp", "--engine", "codex"/);
+  assert.doesNotMatch(toml, /[^\\]\\[^\\"]/, 'barras invertidas do caminho precisam estar escapadas no TOML');
+  const hooks = JSON.parse(fs.readFileSync(path.join(repo, '.codex', 'hooks.json'), 'utf8')).hooks;
+  assert.ok(hooks.Stop.some((g) => g.hooks.some((h) => h.command === 'echo meu')));
+  assert.equal(hooks.Stop.filter((g) => g.hooks.some((h) => h.command.includes('hook --engine codex'))).length, 1);
+  assert.equal(hooks.PreToolUse[0].matcher, '^apply_patch$|Edit|Write');
+  for (const ev of ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']) assert.ok(hooks[ev], ev);
+  assert.ok(fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('bridge_user'));
+  const codexChecks = runDoctor({ repoPath: repo }).checks.filter((c) => c.label.startsWith('codex_'));
+  assert.equal(codexChecks.length, 4);
+  assert.ok(codexChecks.every((c) => c.ok), JSON.stringify(codexChecks));
+  uninstallRepo(repo);
+  assert.equal(fs.readFileSync(path.join(repo, '.codex', 'config.toml'), 'utf8').trim(), 'model = "gpt-5"');
+  assert.equal(fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').trim(), '# Regras do projeto');
+  const after = JSON.parse(fs.readFileSync(path.join(repo, '.codex', 'hooks.json'), 'utf8')).hooks;
+  assert.deepEqual(after, { Stop: [{ hooks: [{ type: 'command', command: 'echo meu' }] }] });
+});
+
+test('doctor acusa hooks desligados no Codex', () => {
+  const { repo } = makeEnv();
+  installRepo(repo);
+  fs.appendFileSync(path.join(repo, '.codex', 'config.toml'), '\n[features]\nhooks = false\n');
+  const check = runDoctor({ repoPath: repo }).checks.find((c) => c.label === 'codex_hooks_enabled');
+  assert.equal(check.ok, false);
+  assert.match(check.detail, /\/hooks/);
+});
+
+test('instalação global do Codex usa CODEX_HOME com backup e é reversível', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-home-'));
+  const codexHome = path.join(home, 'codex-custom');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'model = "o4"\n');
+  const prev = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codexHome;
+  try {
+    const res = installGlobal({ homeDir: home });
+    assert.ok(res.targets.includes(path.join(codexHome, 'config.toml')));
+    assert.ok(fs.existsSync(path.join(codexHome, 'config.toml.bak')));
+    assert.match(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), /\[mcp_servers\.agy-claude-bridge\]/);
+    assert.ok(fs.existsSync(path.join(codexHome, 'hooks.json')));
+    assert.ok(runDoctor({ homeDir: home, checkGlobal: true }).checks.filter((c) => c.label.startsWith('codex_')).every((c) => c.ok));
+    uninstallGlobal({ homeDir: home });
+    assert.equal(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8').trim(), 'model = "o4"');
+    assert.ok(!fs.existsSync(path.join(home, '.codex')), 'não cria ~/.codex quando CODEX_HOME está definido');
+  } finally {
+    if (prev === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prev;
+  }
 });

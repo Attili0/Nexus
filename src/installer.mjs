@@ -13,6 +13,10 @@ const TEMPLATES_DIR = path.join(PACKAGE_ROOT, 'templates');
 const PLUGIN_NAME = 'agy-claude-bridge';
 const CLAUDE_MD_BEGIN = '<!-- BEGIN AGY-CLAUDE-BRIDGE -->';
 const CLAUDE_MD_END = '<!-- END AGY-CLAUDE-BRIDGE -->';
+const TOML_BEGIN = '# BEGIN AGY-CLAUDE-BRIDGE';
+const TOML_END = '# END AGY-CLAUDE-BRIDGE';
+const CODEX_HOOK_MARKER = 'hook --engine codex';
+const CODEX_TRUST_HINT = 'aprove os hooks com /hooks no Codex e marque o projeto como confiável';
 
 function loadTemplate(name) {
   return fs.readFileSync(path.join(TEMPLATES_DIR, name), 'utf8');
@@ -228,19 +232,22 @@ function writeAntigravityPlugin(pluginDir, bridgeBin, ruleText, skillText) {
   fs.writeFileSync(path.join(pluginDir, 'skills', 'bridge-collab', 'SKILL.md'), skillText, 'utf8');
 }
 
-function upsertMarkedBlock(filePath, content) {
-  const block = `${CLAUDE_MD_BEGIN}\n${content.trim()}\n${CLAUDE_MD_END}\n`;
+function upsertMarkedBlock(filePath, content, { begin = CLAUDE_MD_BEGIN, end = CLAUDE_MD_END, backup = false } = {}) {
+  const block = `${begin}\n${content.trim()}\n${end}\n`;
+  if (backup && fs.existsSync(filePath) && !fs.existsSync(`${filePath}.bak`)) {
+    fs.copyFileSync(filePath, `${filePath}.bak`);
+  }
   if (!fs.existsSync(filePath)) {
     ensureDir(path.dirname(filePath));
     fs.writeFileSync(filePath, block, 'utf8');
     return;
   }
   const existing = fs.readFileSync(filePath, 'utf8');
-  const beginIdx = existing.indexOf(CLAUDE_MD_BEGIN);
-  const endIdx = existing.indexOf(CLAUDE_MD_END);
+  const beginIdx = existing.indexOf(begin);
+  const endIdx = existing.indexOf(end);
   if (beginIdx !== -1 && endIdx !== -1 && endIdx > beginIdx) {
     const before = existing.slice(0, beginIdx);
-    const after = existing.slice(endIdx + CLAUDE_MD_END.length).replace(/^\r?\n/, '');
+    const after = existing.slice(endIdx + end.length).replace(/^\r?\n/, '');
     fs.writeFileSync(filePath, `${before}${block}${after}`, 'utf8');
   } else {
     const sep = existing.endsWith('\n') ? '\n' : '\n\n';
@@ -248,17 +255,132 @@ function upsertMarkedBlock(filePath, content) {
   }
 }
 
-function removeMarkedBlock(filePath) {
+function removeMarkedBlock(filePath, { begin = CLAUDE_MD_BEGIN, end = CLAUDE_MD_END } = {}) {
   if (!fs.existsSync(filePath)) return false;
   const existing = fs.readFileSync(filePath, 'utf8');
-  const beginIdx = existing.indexOf(CLAUDE_MD_BEGIN);
-  const endIdx = existing.indexOf(CLAUDE_MD_END);
+  const beginIdx = existing.indexOf(begin);
+  const endIdx = existing.indexOf(end);
   if (beginIdx === -1 || endIdx === -1 || endIdx < beginIdx) return false;
   const before = existing.slice(0, beginIdx).replace(/\r?\n\s*$/, '');
-  const after = existing.slice(endIdx + CLAUDE_MD_END.length).replace(/^\r?\n+/, '');
+  const after = existing.slice(endIdx + end.length).replace(/^\r?\n+/, '');
   const next = [before, after].filter(Boolean).join('\n\n');
   fs.writeFileSync(filePath, next ? `${next}\n` : '', 'utf8');
   return true;
+}
+
+// --- Codex ---------------------------------------------------------------
+
+function tomlString(value) {
+  return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function buildCodexTomlBlock(bridgeBin) {
+  const args = [toCommandPath(bridgeBin), 'mcp', '--engine', 'codex'].map(tomlString).join(', ');
+  return `[mcp_servers.${PLUGIN_NAME}]\ncommand = "node"\nargs = [${args}]`;
+}
+
+function buildCodexHookEntries(bridgeBin) {
+  const entry = (event, matcher) => ({
+    ...(matcher ? { matcher } : {}),
+    hooks: [{ type: 'command', command: buildHookCommand('codex', event, bridgeBin), timeout: 10 }],
+  });
+  return {
+    SessionStart: [entry('SessionStart')],
+    UserPromptSubmit: [entry('UserPromptSubmit')],
+    PreToolUse: [entry('PreToolUse', '^apply_patch$|Edit|Write')],
+    PostToolUse: [entry('PostToolUse', '*')],
+    Stop: [entry('Stop')],
+  };
+}
+
+const isCodexGroup = (group) => Array.isArray(group?.hooks) && group.hooks.some((h) => String(h?.command || '').includes(CODEX_HOOK_MARKER));
+
+function stripCodexHookGroups(hooks) {
+  const out = {};
+  for (const [event, groups] of Object.entries(hooks || {})) {
+    const kept = Array.isArray(groups) ? groups.filter((g) => !isCodexGroup(g)) : groups;
+    if (!Array.isArray(kept) || kept.length > 0) out[event] = kept;
+  }
+  return out;
+}
+
+function mergeCodexHooks(hooksPath, bridgeBin, { backup = false } = {}) {
+  const doc = readJsonSafe(hooksPath, {});
+  const hooks = stripCodexHookGroups(doc.hooks);
+  for (const [event, groups] of Object.entries(buildCodexHookEntries(bridgeBin))) {
+    hooks[event] = [...groups, ...(Array.isArray(hooks[event]) ? hooks[event] : [])];
+  }
+  writeJsonPretty(hooksPath, { ...doc, hooks }, { backup });
+}
+
+function stripCodexHooks(hooksPath) {
+  if (!fs.existsSync(hooksPath)) return;
+  const doc = readJsonSafe(hooksPath, {});
+  writeJsonPretty(hooksPath, { ...doc, hooks: stripCodexHookGroups(doc.hooks) });
+}
+
+function installCodex({ configToml, hooksJson, agentsMd }, bridgeBin, ruleText, { backup = false } = {}) {
+  upsertMarkedBlock(configToml, buildCodexTomlBlock(bridgeBin), { begin: TOML_BEGIN, end: TOML_END, backup });
+  mergeCodexHooks(hooksJson, bridgeBin, { backup });
+  upsertMarkedBlock(agentsMd, ruleText, { backup });
+}
+
+function uninstallCodex({ configToml, hooksJson, agentsMd }) {
+  removeMarkedBlock(configToml, { begin: TOML_BEGIN, end: TOML_END });
+  stripCodexHooks(hooksJson);
+  removeMarkedBlock(agentsMd);
+}
+
+function codexRepoPaths(repoRootNative) {
+  return {
+    configToml: path.join(repoRootNative, '.codex', 'config.toml'),
+    hooksJson: path.join(repoRootNative, '.codex', 'hooks.json'),
+    agentsMd: path.join(repoRootNative, 'AGENTS.md'),
+  };
+}
+
+function codexGlobalPaths(homeDir) {
+  const codexHome = process.env.CODEX_HOME || path.join(homeDir, '.codex');
+  return {
+    configToml: path.join(codexHome, 'config.toml'),
+    hooksJson: path.join(codexHome, 'hooks.json'),
+    agentsMd: path.join(codexHome, 'AGENTS.md'),
+  };
+}
+
+/** True unless `[features]` sets `hooks = false` (or the deprecated `codex_hooks = false`). */
+function codexHooksEnabled(tomlText) {
+  let section = '';
+  for (const raw of tomlText.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const header = /^\[([^\]]+)\]$/.exec(line);
+    if (header) { section = header[1].trim(); continue; }
+    const dotted = /^features\.(hooks|codex_hooks)\s*=\s*false$/.test(line) && section === '';
+    const inFeatures = section === 'features' && /^(hooks|codex_hooks)\s*=\s*false$/.test(line);
+    if (dotted || inFeatures) return false;
+  }
+  return true;
+}
+
+function codexChecks({ configToml, hooksJson, agentsMd }) {
+  const checks = [];
+  const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
+  const toml = read(configToml);
+  const hasMcp = Boolean(toml && toml.includes(TOML_BEGIN) && toml.includes(`[mcp_servers.${PLUGIN_NAME}]`));
+  checks.push({ ok: hasMcp, label: 'codex_mcp', detail: hasMcp ? 'ok' : `missing [mcp_servers.${PLUGIN_NAME}] in ${configToml}` });
+  let hooksOk = false;
+  try {
+    const hooks = JSON.parse(read(hooksJson) || '{}').hooks || {};
+    hooksOk = ['SessionStart', 'PreToolUse', 'PostToolUse', 'Stop'].every((ev) => (hooks[ev] || []).some(isCodexGroup));
+  } catch { hooksOk = false; }
+  checks.push({ ok: hooksOk, label: 'codex_hooks', detail: hooksOk ? `ok — ${CODEX_TRUST_HINT}` : `missing Nexus hooks in ${hooksJson} — ${CODEX_TRUST_HINT}` });
+  const md = read(agentsMd);
+  const hasMd = Boolean(md && md.includes(CLAUDE_MD_BEGIN));
+  checks.push({ ok: hasMd, label: 'codex_agents_md', detail: hasMd ? 'ok' : `missing bridge block in ${agentsMd}` });
+  const enabled = toml === null || codexHooksEnabled(toml);
+  checks.push({ ok: enabled, label: 'codex_hooks_enabled', detail: enabled ? `ok — ${CODEX_TRUST_HINT}` : `[features] hooks = false in ${configToml}: remova para ativar; depois ${CODEX_TRUST_HINT}` });
+  return checks;
 }
 
 /**
@@ -276,6 +398,8 @@ export function installRepo(repoPath, { dryRun = false, bridgeBin = BRIDGE_BIN }
     path.join(repo.repoRootNative, '.claude', 'skills', 'bridge-collab', 'SKILL.md'),
     path.join(repo.repoRootNative, 'CLAUDE.md'),
   ];
+  const codex = codexRepoPaths(repo.repoRootNative);
+  actions.push(codex.configToml, codex.hooksJson, codex.agentsMd);
 
   if (dryRun) {
     return { dryRun: true, scope: 'repo', repoRoot: repo.repoRoot, repoKey: repo.repoKey, targets: actions };
@@ -287,6 +411,7 @@ export function installRepo(repoPath, { dryRun = false, bridgeBin = BRIDGE_BIN }
   ensureDir(path.dirname(actions[3]));
   fs.writeFileSync(actions[3], skillText, 'utf8');
   upsertMarkedBlock(actions[4], ruleText);
+  installCodex(codex, bridgeBin, ruleText);
   const excluded = ensureGitExclude(repo.repoRootNative);
 
   return {
@@ -311,7 +436,8 @@ export function installGlobal({ homeDir = os.homedir(), dryRun = false, bridgeBi
   const claudeSettings = path.join(homeDir, '.claude', 'settings.json');
   const claudeSkill = path.join(homeDir, '.claude', 'skills', 'bridge-collab', 'SKILL.md');
   const claudeMd = path.join(homeDir, '.claude', 'CLAUDE.md');
-  const targets = [pluginDir, claudeJson, claudeSettings, claudeSkill, claudeMd];
+  const codex = codexGlobalPaths(homeDir);
+  const targets = [pluginDir, claudeJson, claudeSettings, claudeSkill, claudeMd, codex.configToml, codex.hooksJson, codex.agentsMd];
 
   if (dryRun) {
     return { dryRun: true, scope: 'global', homeDir, targets };
@@ -323,6 +449,7 @@ export function installGlobal({ homeDir = os.homedir(), dryRun = false, bridgeBi
   ensureDir(path.dirname(claudeSkill));
   fs.writeFileSync(claudeSkill, skillText, 'utf8');
   upsertMarkedBlock(claudeMd, ruleText);
+  installCodex(codex, bridgeBin, ruleText, { backup: true });
 
   return { scope: 'global', homeDir, targets };
 }
@@ -350,6 +477,7 @@ export function uninstallRepo(repoPath) {
     fs.rmSync(skillDir, { recursive: true, force: true });
   }
   removeMarkedBlock(path.join(repo.repoRootNative, 'CLAUDE.md'));
+  uninstallCodex(codexRepoPaths(repo.repoRootNative));
   return { scope: 'repo', repoRoot: repo.repoRoot, removed: true };
 }
 
@@ -372,6 +500,7 @@ export function uninstallGlobal({ homeDir = os.homedir() } = {}) {
     fs.rmSync(skillDir, { recursive: true, force: true });
   }
   removeMarkedBlock(path.join(homeDir, '.claude', 'CLAUDE.md'));
+  uninstallCodex(codexGlobalPaths(homeDir));
   return { scope: 'global', homeDir, removed: true };
 }
 
@@ -407,6 +536,7 @@ export function runDoctor({ repoPath = null, homeDir = os.homedir(), checkGlobal
     checkJson('agy_global_hooks', path.join(pluginDir, 'hooks.json'), (p) => Boolean(p[PLUGIN_NAME]?.PreInvocation));
     checkJson('claude_global_mcp', path.join(homeDir, '.claude.json'), (p) => Boolean(p.mcpServers?.[PLUGIN_NAME]));
     checkJson('claude_global_hooks', path.join(homeDir, '.claude', 'settings.json'), (p) => Boolean(p.hooks?.PostToolUse));
+    checks.push(...codexChecks(codexGlobalPaths(homeDir)));
   } else {
     const repo = resolveRepoInfo(repoPath || process.cwd());
     const pluginDir = path.join(repo.repoRootNative, '.agents', 'plugins', PLUGIN_NAME);
@@ -418,6 +548,7 @@ export function runDoctor({ repoPath = null, homeDir = os.homedir(), checkGlobal
     const claudeMd = path.join(repo.repoRootNative, 'CLAUDE.md');
     const hasMd = fs.existsSync(claudeMd) && fs.readFileSync(claudeMd, 'utf8').includes(CLAUDE_MD_BEGIN);
     checks.push({ ok: hasMd, label: 'claude_md_protocol', detail: hasMd ? 'ok' : `missing bridge block in ${claudeMd}` });
+    checks.push(...codexChecks(codexRepoPaths(repo.repoRootNative)));
   }
 
   return {
