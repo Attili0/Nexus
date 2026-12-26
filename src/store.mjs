@@ -44,6 +44,8 @@ import {
   resolveElasticGpuCount,
   START_REMINDER_LEAD_MS,
   USER_PRIORITY_LEVEL,
+  ACTIVE_RESERVATION_STATUSES,
+  parseClockHHMM,
 } from './resources.mjs';
 import { isGpuIdleForSweep } from './hardware.mjs';
 
@@ -175,7 +177,75 @@ CREATE TABLE IF NOT EXISTS resource_reservations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_res_status_time ON resource_reservations(status, start_at ASC);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  from_session TEXT,
+  from_team TEXT,
+  repo_key TEXT,
+  priority TEXT NOT NULL DEFAULT 'normal',
+  summary TEXT NOT NULL,
+  action TEXT,
+  refs_json TEXT,
+  body_inline TEXT,
+  artifact_path TEXT,
+  reservation_id TEXT,
+  origin_msg_id TEXT,
+  reply_msg_id TEXT,
+  response_text TEXT,
+  responded_at INTEGER,
+  os_notified_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_status ON notifications(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
+
+export const DEFAULT_USER_SETTINGS = Object.freeze({
+  availability: { from: '09:00', to: '22:00' },
+  min_lead_min: 15,
+  quiet_hours: { enabled: false, from: '23:00', to: '08:00' },
+  notification_rules: [
+    { id: 'default-blocker', enabled: true, types: ['BLOCKER'], min_priority: null, teams: [], scopes: [], os_notify: true },
+    { id: 'default-urgent', enabled: true, types: [], min_priority: 'urgent', teams: [], scopes: [], os_notify: true },
+  ],
+});
+
+const NOTIFICATION_COLUMNS = [
+  'kind', 'status', 'from_session', 'from_team', 'repo_key', 'priority', 'summary', 'action',
+  'refs_json', 'body_inline', 'artifact_path', 'reservation_id', 'origin_msg_id', 'reply_msg_id',
+  'response_text', 'responded_at', 'os_notified_at',
+];
+
+function settingsError(detail) {
+  const err = new Error(`INVALID_SETTINGS: ${detail}`);
+  err.code = 'INVALID_SETTINGS';
+  return err;
+}
+
+function validateClockWindow(name, win) {
+  if (!win || typeof win !== 'object') throw settingsError(`${name} must be an object with from/to.`);
+  try {
+    parseClockHHMM(win.from);
+    parseClockHHMM(win.to);
+  } catch (e) {
+    throw settingsError(`${name}: ${e.message}`);
+  }
+}
+
+function hydrateNotification(row) {
+  if (!row) return null;
+  return { ...row, refs: safeParseArray(row.refs_json) };
+}
 
 export function deriveTeamName(repoKey, customName = null) {
   if (customName && String(customName).trim()) {
@@ -211,6 +281,107 @@ export class BridgeStore {
     ensureColumn('messages', 'from_team', 'TEXT');
     ensureColumn('messages', 'to_team', 'TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_messages_scope ON messages(scope, created_at DESC);');
+  }
+
+  // ---------------------------------------------------------------------------
+  // User center storage (notifications + user settings)
+  // ---------------------------------------------------------------------------
+
+  getUserSettings() {
+    const rows = this.db.prepare('SELECT key, value FROM user_settings').all();
+    const saved = {};
+    for (const r of rows) {
+      try { saved[r.key] = JSON.parse(r.value); } catch { /* ignore corrupt */ }
+    }
+    return structuredClone({ ...DEFAULT_USER_SETTINGS, ...saved });
+  }
+
+  setUserSettings(patch = {}) {
+    const allowed = Object.keys(DEFAULT_USER_SETTINGS);
+    for (const key of Object.keys(patch)) {
+      if (!allowed.includes(key)) throw settingsError(`unknown setting "${key}".`);
+    }
+    if (patch.availability !== undefined) validateClockWindow('availability', patch.availability);
+    if (patch.quiet_hours !== undefined) {
+      validateClockWindow('quiet_hours', patch.quiet_hours);
+      patch = { ...patch, quiet_hours: { ...patch.quiet_hours, enabled: Boolean(patch.quiet_hours.enabled) } };
+    }
+    if (patch.min_lead_min !== undefined) {
+      const v = Number(patch.min_lead_min);
+      if (!Number.isFinite(v) || v < 0 || v > 1440) throw settingsError('min_lead_min must be between 0 and 1440.');
+      patch = { ...patch, min_lead_min: Math.round(v) };
+    }
+    if (patch.notification_rules !== undefined && !Array.isArray(patch.notification_rules)) {
+      throw settingsError('notification_rules must be an array.');
+    }
+    const now = Date.now();
+    const stmt = this.db.prepare(`
+      INSERT INTO user_settings (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `);
+    for (const [key, value] of Object.entries(patch)) {
+      stmt.run(key, JSON.stringify(value), now);
+    }
+    return this.getUserSettings();
+  }
+
+  insertNotification(fields = {}) {
+    const now = Number(fields.created_at) || Date.now();
+    const id = fields.id || generateId('n');
+    const row = {
+      status: 'pending',
+      priority: 'normal',
+      ...fields,
+      refs_json: fields.refs_json ?? JSON.stringify(normalizeRefs(fields.refs)),
+      summary: String(fields.summary || '').trim().slice(0, 320),
+    };
+    const cols = NOTIFICATION_COLUMNS.filter((c) => row[c] !== undefined);
+    this.db.prepare(`
+      INSERT INTO notifications (id, ${cols.join(', ')}, created_at, updated_at)
+      VALUES (?, ${cols.map(() => '?').join(', ')}, ?, ?)
+    `).run(id, ...cols.map((c) => row[c] ?? null), now, now);
+    return this.getNotification(id);
+  }
+
+  updateNotification(id, fields = {}) {
+    const patch = { ...fields };
+    if (patch.refs !== undefined) {
+      patch.refs_json = JSON.stringify(normalizeRefs(patch.refs));
+    }
+    const cols = NOTIFICATION_COLUMNS.filter((c) => patch[c] !== undefined);
+    if (cols.length > 0) {
+      this.db.prepare(`UPDATE notifications SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
+        .run(...cols.map((c) => patch[c] ?? null), Number(patch.updated_at) || Date.now(), id);
+    }
+    return this.getNotification(id);
+  }
+
+  getNotification(id) {
+    return hydrateNotification(this.db.prepare('SELECT * FROM notifications WHERE id = ?').get(id));
+  }
+
+  listNotifications({ status = 'pending', sessionId = null, limit = 100 } = {}) {
+    const where = [];
+    const args = [];
+    if (status && status !== 'all') {
+      where.push('status = ?');
+      args.push(status);
+    }
+    if (sessionId) {
+      where.push('from_session = ?');
+      args.push(sessionId);
+    }
+    const sql = `SELECT * FROM notifications ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`;
+    return this.db.prepare(sql).all(...args, Math.max(1, Math.min(500, Number(limit) || 100))).map(hydrateNotification);
+  }
+
+  listOsPendingNotifications() {
+    return this.db.prepare('SELECT * FROM notifications WHERE os_notified_at IS NULL ORDER BY created_at ASC, rowid ASC').all().map(hydrateNotification);
+  }
+
+  markOsNotified(ids = [], ts = Date.now()) {
+    const stmt = this.db.prepare('UPDATE notifications SET os_notified_at = ? WHERE id = ?');
+    for (const id of ids) stmt.run(ts, id);
   }
 
   close() {
@@ -918,7 +1089,7 @@ export class BridgeStore {
   listReservations({ activeOnly = false, includeCompleted = false } = {}) {
     if (activeOnly || !includeCompleted) {
       return this.db.prepare(
-        "SELECT * FROM resource_reservations WHERE status IN ('in_use', 'scheduled') ORDER BY start_at ASC, created_at ASC",
+        `SELECT * FROM resource_reservations WHERE status IN (${ACTIVE_RESERVATION_STATUSES.map((st) => `'${st}'`).join(', ')}) ORDER BY start_at ASC, created_at ASC`,
       ).all();
     }
     return this.db.prepare(
