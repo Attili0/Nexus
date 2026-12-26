@@ -1,5 +1,7 @@
 # Usuário como recurso, Central de Notificações e Codex — Plano de Implementação
 
+> **Revisão 2026-12-25:** a Task 6 trocou o toast via PowerShell por `planBrowserNotifications` (função pura embutida no painel); o daemon não abre processos. Ver spec 8.3.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Permitir que IAs reservem o tempo do usuário (com confirmação dele), façam perguntas e pedidos por uma central de notificações com aviso nativo do SO, e adicionar o Codex como terceira ferramenta integrada.
@@ -20,7 +22,7 @@
 - Textos de interface e docs em português; identificadores e strings de código em inglês.
 - Disponibilidade padrão `09:00–22:00`, antecedência mínima `15` min, `quiet_hours` padrão desligado `23:00–08:00`.
 - Lembrete ao usuário 10 min antes do início de reserva confirmada.
-- Toast nativo: no máximo 1 a cada 5 s, agregando ("3 novas notificações"); `AGY_BRIDGE_OS_NOTIFY=0` desliga.
+- Aviso nativo **pelo navegador** (Notification API no painel): no máximo 1 a cada 5 s, agregando ("3 novas notificações"). **Nenhum processo externo é aberto para notificar** (revisão: o PowerShell escondido foi bloqueado pelo antivírus).
 - Nenhum fluxo encerra processos.
 - `npm test` passa ao fim de cada tarefa.
 

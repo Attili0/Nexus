@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BridgeStore } from '../src/store.mjs';
-import { isQuietNow } from '../src/user-center.mjs';
-import { buildOsNotifyCommand, NotificationDispatcher } from '../src/notifier.mjs';
+import { askUser, isQuietNow } from '../src/user-center.mjs';
+import { startDaemon } from '../src/daemon.mjs';
+import { planBrowserNotifications } from '../src/notifier.mjs';
 
 const at = (d, h, m = 0) => new Date(2099, 11, d, h, m).getTime(); // hora LOCAL, dezembro/2099 (futuro: transições preguiçosas usam o relógio real)
 function makeEnv() {
@@ -83,29 +84,72 @@ test('não perturbe cruza a meia-noite', () => {
   assert.equal(isQuietNow({ quiet_hours: { enabled: false, from: '23:00', to: '08:00' } }, at(26, 2)), false);
 });
 
-test('comando de toast do Windows não executa texto injetado', () => {
-  const cmd = buildOsNotifyCommand('win32', { title: "Nexus · time'x", text: 'a"b $(rm -rf /) `x` <tag>\nlinha 2 ação', url: 'http://127.0.0.1:7899/dashboard#n=n_1' });
-  assert.equal(cmd.file, 'powershell.exe');
-  const i = cmd.args.indexOf('-EncodedCommand');
-  const script = Buffer.from(cmd.args[i + 1], 'base64').toString('utf16le');
-  assert.ok(!script.includes('$(rm'), 'texto não pode aparecer fora de literal');
-  assert.ok(script.includes("time''x"));
-  assert.ok(script.includes('&lt;tag&gt;'));
-  assert.ok(script.includes('ação'));
-  const linux = buildOsNotifyCommand('linux', { title: 'T', text: 'x', url: 'u' });
-  assert.deepEqual(linux, { file: 'notify-send', args: ['T', 'x'] });
-  const mac = buildOsNotifyCommand('darwin', { title: 'T"', text: 'a\\b', url: 'u' });
-  assert.equal(mac.file, 'osascript');
-  assert.match(mac.args[1], /T\\"/);
+test('o Nexus nunca abre processos para notificar', () => {
+  const src = fs.readFileSync(new URL('../src/notifier.mjs', import.meta.url), 'utf8');
+  assert.ok(!/child_process|powershell|spawn|exec\(/i.test(src));
+  const daemon = fs.readFileSync(new URL('../src/daemon.mjs', import.meta.url), 'utf8');
+  assert.ok(!/powershell|EncodedCommand/i.test(daemon));
 });
 
-test('dispatcher agrega rajadas e respeita intervalo', () => {
-  const sent = []; let t = 0;
-  const d = new NotificationDispatcher({ send: (n) => sent.push(n), now: () => t, minIntervalMs: 5000, port: 7899 });
-  d.enqueue({ id: 'n_1', summary: 'a', from_team: 'x' }); d.enqueue({ id: 'n_2', summary: 'b', from_team: 'x' });
-  d.flush(); assert.equal(sent.length, 1); assert.match(sent[0].text, /2 novas notificações/);
-  assert.equal(sent[0].url, 'http://127.0.0.1:7899/dashboard');
-  d.enqueue({ id: 'n_3', summary: 'c', from_team: 'x' }); t = 1000; d.flush(); assert.equal(sent.length, 1);
-  t = 6000; d.flush(); assert.equal(sent.length, 2); assert.match(sent[1].url, /#n=n_3$/);
-  assert.equal(sent[1].title, 'Nexus · x');
+test('plano de avisos do navegador agrega rajadas, respeita intervalo e não perturbe', () => {
+  const pending = [{ id: 'n_1', summary: 'a', from_team: 'x' }, { id: 'n_2', summary: 'b', from_team: 'x' }];
+  const p1 = planBrowserNotifications({ pending, quiet: false, lastShownAt: -Infinity, now: 0, minIntervalMs: 5000 });
+  assert.equal(p1.show.length, 1);
+  assert.equal(p1.show[0].title, 'Nexus');
+  assert.match(p1.show[0].body, /2 novas notificações/);
+  assert.equal(p1.show[0].hash, '');
+  assert.deepEqual(p1.markIds, ['n_1', 'n_2']);
+  const p2 = planBrowserNotifications({ pending: [{ id: 'n_3', summary: 'c', from_team: 'y' }], quiet: false, lastShownAt: 0, now: 1000, minIntervalMs: 5000 });
+  assert.deepEqual(p2, { show: [], markIds: [], deferred: true });
+  const p3 = planBrowserNotifications({ pending: [{ id: 'n_3', summary: 'c <b>', from_team: 'y' }], quiet: false, lastShownAt: 0, now: 6000, minIntervalMs: 5000 });
+  assert.deepEqual(p3.show, [{ title: 'Nexus · y', body: 'c <b>', tag: 'n_3', hash: '#n=n_3' }]);
+  const p4 = planBrowserNotifications({ pending, quiet: true, lastShownAt: -Infinity, now: 0, minIntervalMs: 5000 });
+  assert.deepEqual(p4, { show: [], markIds: ['n_1', 'n_2'], deferred: false });
+  assert.deepEqual(planBrowserNotifications({ pending: [], quiet: false, lastShownAt: 0, now: 0 }), { show: [], markIds: [], deferred: false });
+});
+
+test('central via HTTP: listar, responder com CSRF, configurar', async () => {
+  const { dir, store, agent } = makeEnv();
+  const q = askUser(store, { sessionId: agent.id, kind: 'question', summary: 'Ok?' });
+  store.close();
+  const daemon = await startDaemon({ port: 0, dbPath: path.join(dir, 'bridge.db'), writeInfo: false });
+  try {
+    const base = `http://127.0.0.1:${daemon.server.address().port}`;
+    const list = await (await fetch(`${base}/api/notifications?status=pending`)).json();
+    assert.equal(list.pending_count, 1);
+    assert.equal(list.notifications[0].id, q.notification.id);
+    assert.equal(list.quiet_now, false);
+    assert.deepEqual(list.to_notify.map((n) => n.id), [q.notification.id]);
+    const post = (p, body, csrf) => fetch(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(csrf ? { 'x-ui-csrf': csrf } : {}) }, body: JSON.stringify(body) });
+    const denied = await post('/api/ui/notifications/respond', { id: q.notification.id, action: 'answer', text: 'sim' });
+    assert.equal(denied.status, 403);
+    const marked = await (await post('/api/ui/notifications/mark-notified', { ids: [q.notification.id] }, daemon.uiCsrfToken)).json();
+    assert.equal(marked.ok, true);
+    assert.equal((await (await fetch(`${base}/api/notifications?status=pending`)).json()).to_notify.length, 0);
+    const ok = await (await post('/api/ui/notifications/respond', { id: q.notification.id, action: 'answer', text: 'sim' }, daemon.uiCsrfToken)).json();
+    assert.equal(ok.result.notification.status, 'answered');
+    const again = await post('/api/ui/notifications/respond', { id: q.notification.id, action: 'answer', text: 'sim' }, daemon.uiCsrfToken);
+    assert.equal(again.status, 400);
+    assert.match((await again.json()).error, /NOTIFICATION_CLOSED/);
+    const set = await post('/api/ui/notification-settings', { min_lead_min: 30 }, daemon.uiCsrfToken);
+    assert.equal((await set.json()).result.min_lead_min, 30);
+    const settings = await (await fetch(`${base}/api/notification-settings`)).json();
+    assert.equal(settings.min_lead_min, 30);
+    const reply = daemon.store.findReply(q.origin_msg_id, agent.id);
+    assert.equal(reply.type, 'ANSWER');
+  } finally { await daemon.close(); }
+});
+
+test('mensagem do usuário pelo painel sai do escopo da máquina', async () => {
+  const { dir, store, agent } = makeEnv();
+  store.close();
+  const daemon = await startDaemon({ port: 0, dbPath: path.join(dir, 'bridge.db'), writeInfo: false });
+  try {
+    const base = `http://127.0.0.1:${daemon.server.address().port}`;
+    const res = await fetch(`${base}/api/ui/send-message`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-ui-csrf': daemon.uiCsrfToken }, body: JSON.stringify({ scope: 'open-team', summary: 'manutenção às 22h' }) });
+    assert.equal(res.status, 200);
+    const row = daemon.store.db.prepare("SELECT from_session, from_team FROM messages WHERE to_session = ?").get(agent.id);
+    assert.equal(row.from_session, 'user-owner');
+    assert.equal(row.from_team, 'user');
+  } finally { await daemon.close(); }
 });

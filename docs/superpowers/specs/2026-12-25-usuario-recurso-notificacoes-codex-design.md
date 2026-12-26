@@ -34,7 +34,7 @@ atualizada junto com cada parte.
 - IA faz perguntas e pedidos ao usuário, com ou sem espera síncrona pela resposta.
 - Central de notificações no painel, com ações e caixa de resposta por item, que retorna
   direto à sessão que perguntou (encadeado por `reply_to`).
-- Notificação nativa do sistema operacional quando chega algo novo, mesmo com o painel fechado.
+- Aviso nativo (pelo navegador, com o painel aberto em uma aba) quando chega algo novo.
 - Regras configuráveis pelo usuário sobre o que vira notificação, e "não perturbe" por horário.
 - Codex com o mesmo nível de integração das outras duas ferramentas (MCP, hooks, regras,
   locks, entrega reativa).
@@ -227,19 +227,24 @@ Tabela **`user_settings`** (chave/valor JSON) com `notification_rules`, `quiet_h
 - `quiet_hours` (`{ enabled, from: "23:00", to: "08:00" }`) suprime a notificação nativa;
   o item aparece na central normalmente.
 
-### 8.3 Notificação nativa do sistema operacional
+### 8.3 Aviso nativo pelo navegador (revisado em 2026-12-25)
 
-- Disparada **somente pelo daemon** (evita duplicatas): imediatamente ao criar a notificação
-  quando o daemon está ativo; o ticker de 15 s também envia as que tenham `os_notified_at`
-  NULL (cobre notificações criadas pelo fallback SQLite direto, sem daemon).
-- Novo módulo `src/notifier.mjs`, sem dependências:
-  - Windows: `powershell.exe -NoProfile -WindowStyle Hidden` com toast via
-    `Windows.UI.Notifications` (AppId do PowerShell), `activationType="protocol"` e
-    `launch="http://127.0.0.1:<porta>/dashboard#n=<id>"` para abrir o painel no item.
-  - Linux: `notify-send`. macOS: `osascript -e 'display notification ...'`.
-  - Falha silenciosa (log apenas); desativável por `AGY_BRIDGE_OS_NOTIFY=0` (usado nos testes).
-- Título: `Nexus · <time>`; texto: `summary`; no máximo 1 toast a cada 5 s, agregando
-  ("3 novas notificações") quando houver rajada. *(decisão do designer)*
+> Revisão: a primeira versão abria um PowerShell escondido com comando codificado para
+> mostrar o toast do Windows. O antivírus do usuário (Kaspersky) bloqueou como objeto
+> malicioso — é o padrão clássico de malware. **Decisão do usuário: o aviso nativo vem do
+> navegador; o Nexus nunca abre processos para notificar.**
+
+- O painel pede permissão uma vez (botão "Ativar avisos") e usa a **Notification API** do
+  navegador, que gera notificações nativas do sistema operacional.
+- Funciona enquanto o painel estiver aberto em alguma aba (pode ficar fixada). Com o painel
+  fechado, os itens esperam na central e são anunciados quando ele abrir.
+- `src/notifier.mjs` exporta `planBrowserNotifications`, função pura (testada em Node) cujo
+  código o painel embute: no "não perturbe" não mostra nada e marca como anunciado; menos de
+  5 s desde o último aviso → adia; 1 item → `Nexus · <time>` + resumo, clique abre `#n=<id>`;
+  vários → um único "<n> novas notificações". `tag` = id da notificação (o SO não duplica).
+- `os_notified_at` marca o que já foi anunciado; o painel informa via
+  `POST /api/ui/notifications/mark-notified` (CSRF), assim várias abas não repetem o aviso.
+  `GET /api/notifications` devolve também `to_notify` e `quiet_now`.
 
 ### 8.4 Painel (dashboard)
 
@@ -264,7 +269,8 @@ Tabela **`user_settings`** (chave/valor JSON) com `notification_rules`, `quiet_h
 - Seção **Configurar notificações**: regras, não perturbe, janela de disponibilidade e antecedência mínima.
 - Atualização ao vivo via SSE (novo evento `notification`).
 - Endpoints novos:
-  - `GET /api/notifications?status=pending|all`
+  - `GET /api/notifications?status=pending|all` (inclui `to_notify` e `quiet_now`)
+  - `POST /api/ui/notifications/mark-notified` `{ ids }` (CSRF)
   - `POST /api/ui/notifications/respond` `{ id, action: confirm|deny|reschedule|answer|done|dismiss|cancel, text?, start_at?, duration_min? }` (CSRF)
   - `GET /api/notification-settings`, `POST /api/ui/notification-settings` (CSRF)
 - Correção junto: `/api/ui/send-message` deixa de usar `process.cwd()` do daemon como
@@ -331,9 +337,9 @@ Design:
 ## 10. Documentação
 
 - **README**: motivação e arquitetura com 3 ferramentas + usuário; tabela de módulos
-  (`notifier.mjs`); seções novas "Usuário como recurso" e "Central de notificações";
+  (`user-center.mjs`, `notifier.mjs`); seções novas "Usuário como recurso" e "Central de notificações";
   instalação do Codex (incluindo aprovação via `/hooks` e projeto confiável); referência
-  MCP com 9 ferramentas; novos comandos CLI; nova variável `AGY_BRIDGE_OS_NOTIFY`;
+  MCP com 9 ferramentas; novos comandos CLI;
   contagem de testes atualizada.
 - **PROTOCOL.md**: recurso `user`, estados de reserva, novos tipos de mensagem,
   regras de notificação; sem referência ao documento antigo.
@@ -345,7 +351,6 @@ Design:
 ## 11. Deixado ao construtor
 
 - Nomes exatos de funções internas, divisão em arquivos (além de `notifier.mjs`), layout e CSS do painel.
-- XML exato do toast do Windows e escape de texto para PowerShell.
 - Ordenação e paginação do histórico da central.
 - Mensagens de erro e textos de interface (em português).
 - Se a simulação multi-time (`tests/docker-simulation.mjs`) ganha um processo Codex.

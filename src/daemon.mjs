@@ -7,6 +7,15 @@ import { BridgeStore, GLOBAL_REPO_KEY } from './store.mjs';
 import { HardwareMonitor } from './hardware.mjs';
 import { renderDashboardHtml } from './dashboard.mjs';
 import { createMcpHandler } from './mcp-server.mjs';
+import {
+  askUser,
+  cancelUserItem,
+  isQuietNow,
+  listUserItems,
+  requestUserReservation,
+  resolveNotification,
+  respondToNotification,
+} from './user-center.mjs';
 
 const sharedMonitor = new HardwareMonitor();
 
@@ -182,6 +191,67 @@ export function executeBridgeAction(store, action, params = {}, emitEvent = null
         notify('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'sweep', ...res });
       }
       return res;
+    }
+
+    // --- User center (AI <-> user) ---
+
+    case 'user_reserve': {
+      const res = requestUserReservation(store, params);
+      notify('notification', { repo_key: GLOBAL_REPO_KEY, id: res.notification.id, status: res.notification.status });
+      notify('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'user_reserve', id: res.reservation.id });
+      return res;
+    }
+
+    case 'user_ask': {
+      const res = askUser(store, params);
+      notify('notification', { repo_key: GLOBAL_REPO_KEY, id: res.notification.id, status: res.notification.status });
+      return res;
+    }
+
+    case 'user_resolve': {
+      const n = resolveNotification(store, params);
+      notify('notification', { repo_key: GLOBAL_REPO_KEY, id: n.id, status: n.status });
+      return { notification: n };
+    }
+
+    case 'user_cancel': {
+      const n = cancelUserItem(store, params);
+      notify('notification', { repo_key: GLOBAL_REPO_KEY, id: n.id, status: n.status });
+      return { notification: n };
+    }
+
+    case 'user_list': {
+      return { items: listUserItems(store, { sessionId: params.sessionId || null, status: params.status || 'all' }) };
+    }
+
+    case 'notifications_list': {
+      return {
+        notifications: listUserItems(store, { status: params.status || 'pending', limit: params.limit || 100 }),
+        pending_count: store.listNotifications({ status: 'pending', limit: 500 }).length,
+        to_notify: store.listOsPendingNotifications(),
+        quiet_now: isQuietNow(store.getUserSettings()),
+      };
+    }
+
+    case 'notification_respond': {
+      const res = respondToNotification(store, params);
+      for (const m of res.messages) {
+        notify('message', m);
+        if (m.reply_to) notify(`reply:${m.reply_to}`, m);
+      }
+      notify('notification', { repo_key: GLOBAL_REPO_KEY, id: res.notification.id, status: res.notification.status });
+      if (res.reservation) notify('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'user_respond', id: res.reservation.id });
+      return res;
+    }
+
+    case 'settings_get': {
+      return store.getUserSettings();
+    }
+
+    case 'settings_set': {
+      const settings = store.setUserSettings(params.patch || params);
+      notify('notification', { repo_key: GLOBAL_REPO_KEY, kind: 'settings' });
+      return settings;
     }
 
     case 'resource_schedule_md': {
@@ -372,7 +442,7 @@ export async function startDaemon({
     bus.emit(eventType, payload);
     const frame = `data: ${JSON.stringify({ event: eventType, payload, ts: Date.now() })}\n\n`;
     for (const client of sseClients) {
-      if (client.repoKey && client.repoKey !== GLOBAL_REPO_KEY && payload.repo_key && client.repoKey !== payload.repo_key && eventType !== 'resource') {
+      if (client.repoKey && client.repoKey !== GLOBAL_REPO_KEY && payload.repo_key && client.repoKey !== payload.repo_key && eventType !== 'resource' && eventType !== 'notification') {
         continue;
       }
       if (client.sessionId && eventType === 'message' && payload.to_session && client.sessionId !== payload.to_session) {
@@ -403,6 +473,11 @@ export async function startDaemon({
       const sent = store.checkReminders();
       if (sent.length > 0) {
         emitEvent('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'reminder', count: sent.length });
+      }
+      const advanced = store.advanceUserReservations();
+      if (advanced.changed.length > 0 || advanced.notifications.length > 0) {
+        emitEvent('notification', { repo_key: GLOBAL_REPO_KEY, kind: 'tick', changed: advanced.changed.length });
+        emitEvent('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'user_tick' });
       }
     } catch { /* non-fatal */ }
   }, 15000);
@@ -481,6 +556,60 @@ export async function startDaemon({
     if (url.pathname === '/api/machine' && req.method === 'GET') {
       const snap = executeBridgeAction(store, 'machine_snapshot', { includeHardware: true, recordHistory: true }, null, monitor);
       sendJson(res, 200, snap);
+      return;
+    }
+
+    if (url.pathname === '/api/notifications' && req.method === 'GET') {
+      const status = url.searchParams.get('status') || 'pending';
+      sendJson(res, 200, executeBridgeAction(store, 'notifications_list', { status }, emitEvent, monitor));
+      return;
+    }
+
+    if (url.pathname === '/api/notification-settings' && req.method === 'GET') {
+      sendJson(res, 200, store.getUserSettings());
+      return;
+    }
+
+    if (url.pathname === '/api/ui/notifications/respond' && req.method === 'POST') {
+      if (!verifyUiMutation(req, res)) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = executeBridgeAction(store, 'notification_respond', {
+          id: body.id,
+          action: body.action,
+          text: body.text || '',
+          startAt: body.start_at ?? null,
+          durationMin: body.duration_min ?? null,
+        }, emitEvent, monitor);
+        sendJson(res, 200, { ok: true, result });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/ui/notifications/mark-notified' && req.method === 'POST') {
+      if (!verifyUiMutation(req, res)) return;
+      try {
+        const body = await readJsonBody(req);
+        const ids = Array.isArray(body.ids) ? body.ids.map(String).slice(0, 500) : [];
+        store.markOsNotified(ids, Date.now());
+        sendJson(res, 200, { ok: true, marked: ids.length });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/ui/notification-settings' && req.method === 'POST') {
+      if (!verifyUiMutation(req, res)) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = executeBridgeAction(store, 'settings_set', { patch: body }, emitEvent, monitor);
+        sendJson(res, 200, { ok: true, result });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
       return;
     }
 
