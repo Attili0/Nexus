@@ -7,6 +7,9 @@ export const END_REMINDER_LONG_LEAD_MS = 30 * 60 * 1000;
 export const END_REMINDER_SHORT_LEAD_MS = 10 * 60 * 1000;
 
 export const USER_PRIORITY_LEVEL = 100;
+export const ACTIVE_RESERVATION_STATUSES = Object.freeze(['scheduled', 'in_use', 'pending_user']);
+export const USER_RESOURCE = 'user';
+const USER_SLOT_SEARCH_DAYS = 14;
 export const AGENT_PRIORITY_LEVEL = 10;
 
 export function getDefaultMachineCaps() {
@@ -104,6 +107,7 @@ export function getResourceCapacity(resource, caps) {
 
 export function buildUserPresetRequests(preset, caps) {
   const lower = String(preset || 'gaming').trim().toLowerCase();
+  const userReq = { resource: USER_RESOURCE, kind: 'user', amount: 1, capacity: 1, unit: 'slot' };
   const allGpus = (caps.gpuIds || ['gpu:0']).map((id) => ({
     resource: id,
     kind: 'gpu',
@@ -114,6 +118,7 @@ export function buildUserPresetRequests(preset, caps) {
 
   if (lower === 'exclusive' || lower === 'exclusivo') {
     return [
+      userReq,
       ...allGpus,
       { resource: 'cpu', kind: 'cpu', amount: caps.cpuCores, capacity: caps.cpuCores, unit: 'cores' },
       { resource: 'ram', kind: 'ram', amount: caps.ramReservableMb, capacity: caps.ramReservableMb, unit: 'MB' },
@@ -123,6 +128,7 @@ export function buildUserPresetRequests(preset, caps) {
 
   // Default "gaming" preset: all GPUs + 75% CPU + 50% reservable RAM + 80% Network
   return [
+    userReq,
     ...allGpus,
     { resource: 'cpu', kind: 'cpu', amount: Math.max(1, Math.round(caps.cpuCores * 0.75)), capacity: caps.cpuCores, unit: 'cores' },
     { resource: 'ram', kind: 'ram', amount: Math.max(512, Math.round(caps.ramReservableMb * 0.5)), capacity: caps.ramReservableMb, unit: 'MB' },
@@ -173,6 +179,10 @@ export function parseResourceSpecs(specs, caps) {
     const token = String(item).trim().toLowerCase();
     if (token === 'gpu:auto' || token === 'gpu:1_or_2' || token === 'gpu:any') {
       hasElasticGpu = true;
+      continue;
+    }
+    if (token === USER_RESOURCE || token === 'user:attention') {
+      addFixed({ resource: USER_RESOURCE, kind: 'user', amount: 1, capacity: 1, unit: 'slot' });
       continue;
     }
     if (token === 'gpu:all') {
@@ -234,6 +244,7 @@ function inferKind(resource) {
   if (resource === 'cpu') return 'cpu';
   if (resource === 'net') return 'net';
   if (resource === 'disk') return 'disk';
+  if (resource === USER_RESOURCE) return 'user';
   return 'mutex';
 }
 
@@ -242,6 +253,7 @@ function inferUnit(resource) {
   if (resource === 'ram') return 'MB';
   if (resource === 'cpu') return 'cores';
   if (resource === 'net' || resource === 'disk') return 'pct';
+  if (resource === USER_RESOURCE) return 'slot';
   return 'lock';
 }
 
@@ -305,6 +317,7 @@ export function formatResourcesShort(resources) {
     if (r.kind === 'cpu') return `CPU ${r.amount}c`;
     if (r.kind === 'net') return `Rede ${r.amount}%`;
     if (r.kind === 'disk') return `Disco ${r.amount}%`;
+    if (r.kind === 'user' || r.resource === USER_RESOURCE) return 'USUÁRIO';
     return r.resource;
   }).join(', ');
 }
@@ -324,7 +337,7 @@ export function buildCudaEnvHint(resources) {
 export function checkWindowCapacity({ requests, startAt, endAt, existingReservations, caps, ignoreId = null }) {
   const overlapping = existingReservations.filter(
     (r) => r.id !== ignoreId
-      && (r.status === 'scheduled' || r.status === 'in_use')
+      && ACTIVE_RESERVATION_STATUSES.includes(r.status)
       && r.start_at < endAt
       && r.end_at > startAt,
   );
@@ -381,7 +394,7 @@ export function checkWindowCapacity({ requests, startAt, endAt, existingReservat
 export function findEarliestSlot({ requests, earliestStartMs, durationMs, existingReservations, caps, ignoreId = null }) {
   const candidates = new Set([earliestStartMs]);
   for (const r of existingReservations) {
-    if (r.id === ignoreId || (r.status !== 'scheduled' && r.status !== 'in_use')) continue;
+    if (r.id === ignoreId || !ACTIVE_RESERVATION_STATUSES.includes(r.status)) continue;
     if (r.end_at >= earliestStartMs) {
       candidates.add(r.end_at);
     }
@@ -549,4 +562,120 @@ export function exportScheduleMarkdown({ reservations = [], profiles = [], hardw
   }
 
   return `${lines.join('\n')}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// User availability (daily window, quiet hours, minimum lead time)
+// ---------------------------------------------------------------------------
+
+export function reservationHoldsUser(reservation) {
+  return parseReservationResources(reservation).some((r) => r.resource === USER_RESOURCE);
+}
+
+/** Parse "HH:MM" into minutes of the day. Throws INVALID_CLOCK. */
+export function parseClockHHMM(str) {
+  const m = String(str ?? '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) {
+    throw new Error(`INVALID_CLOCK: "${str}" is not a valid HH:MM time.`);
+  }
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function windowLengthMin(window) {
+  const from = parseClockHHMM(window.from);
+  const to = parseClockHHMM(window.to);
+  return from === to ? 1440 : (to - from + 1440) % 1440;
+}
+
+function minutesOfDay(ms) {
+  const d = new Date(ms);
+  return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60 + d.getMilliseconds() / 60000;
+}
+
+function localDayAt(ms, dayOffset, minutes) {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + dayOffset, Math.floor(minutes / 60), minutes % 60).getTime();
+}
+
+/** True when `ms` falls inside the daily window (wraps midnight when from > to; from === to = all day). */
+export function isWithinDailyWindow(ms, window) {
+  const from = parseClockHHMM(window.from);
+  const to = parseClockHHMM(window.to);
+  if (from === to) return true;
+  const m = minutesOfDay(ms);
+  return from < to ? (m >= from && m < to) : (m >= from || m < to);
+}
+
+/** Occurrences [start, end) of a daily window that may touch [rangeStart, rangeEnd). */
+function windowOccurrences(window, rangeStart, rangeEnd) {
+  const from = parseClockHHMM(window.from);
+  const len = windowLengthMin(window) * 60000;
+  const out = [];
+  const days = Math.ceil((rangeEnd - rangeStart) / 86400000) + 2;
+  for (let i = -1; i <= days; i++) {
+    const start = localDayAt(rangeStart, i, from);
+    out.push([start, start + len]);
+  }
+  return out;
+}
+
+function fitsInsideWindow(startAt, endAt, window) {
+  if (windowLengthMin(window) === 1440) return true;
+  return windowOccurrences(window, startAt, endAt).some(([s, e]) => startAt >= s && endAt <= e);
+}
+
+function overlapsWindow(startAt, endAt, window) {
+  return windowOccurrences(window, startAt, endAt).some(([s, e]) => s < endAt && e > startAt);
+}
+
+/**
+ * Earliest slot for an AI request on the user's time: fully inside `availability`,
+ * outside enabled `quietHours`, starting >= now + minLeadMin, and free on the `user` resource.
+ */
+export function findEarliestUserSlot({
+  earliestStartMs,
+  durationMs,
+  existingReservations = [],
+  availability,
+  quietHours = null,
+  minLeadMin = 0,
+  nowMs = Date.now(),
+  ignoreId = null,
+}) {
+  if (durationMs > windowLengthMin(availability) * 60000) {
+    const err = new Error(`USER_WINDOW_TOO_SHORT: ${Math.round(durationMs / 60000)} min does not fit in the daily availability window ${availability.from}-${availability.to}.`);
+    err.code = 'USER_WINDOW_TOO_SHORT';
+    throw err;
+  }
+  const requested = Number.isFinite(earliestStartMs) ? earliestStartMs : nowMs;
+  const floor = Math.max(requested, nowMs + Math.max(0, Number(minLeadMin) || 0) * 60000);
+  const horizon = floor + USER_SLOT_SEARCH_DAYS * 86400000;
+  const quietOn = Boolean(quietHours && quietHours.enabled);
+  const userReq = [{ resource: USER_RESOURCE, kind: 'user', amount: 1, capacity: 1, unit: 'slot' }];
+
+  const candidates = new Set([floor]);
+  for (const r of existingReservations) {
+    if (r.id === ignoreId || !ACTIVE_RESERVATION_STATUSES.includes(r.status) || !reservationHoldsUser(r)) continue;
+    if (r.end_at > floor) candidates.add(r.end_at);
+  }
+  for (const [s] of windowOccurrences(availability, floor, horizon)) {
+    if (s > floor) candidates.add(s);
+  }
+  if (quietOn) {
+    for (const [, e] of windowOccurrences(quietHours, floor, horizon)) {
+      if (e > floor) candidates.add(e);
+    }
+  }
+
+  for (const startAt of [...candidates].sort((a, b) => a - b)) {
+    if (startAt > horizon) break;
+    const endAt = startAt + durationMs;
+    if (!fitsInsideWindow(startAt, endAt, availability)) continue;
+    if (quietOn && overlapsWindow(startAt, endAt, quietHours)) continue;
+    const check = checkWindowCapacity({ requests: userReq, startAt, endAt, existingReservations, caps: {}, ignoreId });
+    if (check.ok) return { startAt, endAt, adjusted: startAt !== requested };
+  }
+  const err = new Error(`USER_NO_SLOT: no free slot on the user's time in the next ${USER_SLOT_SEARCH_DAYS} days.`);
+  err.code = 'USER_NO_SLOT';
+  throw err;
 }
