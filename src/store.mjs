@@ -48,7 +48,7 @@ import {
   parseClockHHMM,
   reservationHoldsUser,
 } from './resources.mjs';
-import { advanceUserReservations as advanceUserReservationsImpl, reopenUserReservationRequest } from './user-center.mjs';
+import { advanceUserReservations as advanceUserReservationsImpl, evaluateNotificationRules, reopenUserReservationRequest } from './user-center.mjs';
 import { isGpuIdleForSweep } from './hardware.mjs';
 
 export const GLOBAL_REPO_KEY = '__machine__';
@@ -242,6 +242,10 @@ function validateClockWindow(name, win) {
   } catch (e) {
     throw settingsError(`${name}: ${e.message}`);
   }
+}
+
+function payload0Action(action) {
+  return action ? String(action).trim().replace(/\r?\n+/g, ' ').slice(0, 320) : '';
 }
 
 function userResourceReadonly(res) {
@@ -972,6 +976,13 @@ export class BridgeStore {
       });
     }
 
+    if (results.length > 0) {
+      try {
+        evaluateNotificationRules(this, { ...results[0], action: payload0Action(action), refs: normalizeRefs(refs) });
+      } catch {
+        // notification rules must never break messaging
+      }
+    }
     return resolved.broadcast ? { broadcast: true, scope: finalScope, sent: results } : results[0];
   }
 

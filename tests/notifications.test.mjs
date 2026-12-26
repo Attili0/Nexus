@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BridgeStore } from '../src/store.mjs';
+import { isQuietNow } from '../src/user-center.mjs';
+import { buildOsNotifyCommand, NotificationDispatcher } from '../src/notifier.mjs';
 
 const at = (d, h, m = 0) => new Date(2099, 11, d, h, m).getTime(); // hora LOCAL, dezembro/2099 (futuro: transições preguiçosas usam o relógio real)
 function makeEnv() {
@@ -52,4 +54,58 @@ test('banco da versão anterior abre e ganha as tabelas novas', () => {
   assert.equal(reopened.getSession('cc-agent001').engine, 'claude');
   assert.equal(reopened.listNotifications({ status: 'all' }).length, 0);
   assert.equal(reopened.getUserSettings().min_lead_min, 15);
+});
+
+test('regras padrão: BLOCKER e urgent viram alerta; STATUS normal não', () => {
+  const { store, agent, repo } = makeEnv();
+  const peer = store.registerSession({ sessionId: 'agy-peer0001', engine: 'antigravity', repoPath: repo });
+  store.sendMessage({ repoPath: repo, fromSessionId: agent.id, to: peer.id, type: 'BLOCKER', summary: 'build quebrado' });
+  store.sendMessage({ repoPath: repo, fromSessionId: agent.id, to: peer.id, type: 'STATUS', summary: 'ok' });
+  store.sendMessage({ repoPath: repo, fromSessionId: agent.id, to: peer.id, type: 'STATUS', priority: 'urgent', summary: 'disco cheio' });
+  assert.deepEqual(store.listNotifications({ status: 'pending' }).filter((n) => n.kind === 'alert').map((n) => n.summary).sort(), ['build quebrado', 'disco cheio']);
+});
+
+test('regra configurada pelo usuário: REVIEW_REQ do time medlep sem aviso nativo', () => {
+  const { store, agent, repo } = makeEnv();
+  const peer = store.registerSession({ sessionId: 'agy-peer0001', engine: 'antigravity', repoPath: repo });
+  store.setUserSettings({ notification_rules: [{ id: 'r1', enabled: true, types: ['REVIEW_REQ'], min_priority: null, teams: ['medlep'], scopes: [], os_notify: false }] });
+  store.sendMessage({ repoPath: repo, fromSessionId: agent.id, to: peer.id, type: 'REVIEW_REQ', summary: 'revisar #t_1' });
+  store.sendMessage({ repoPath: repo, fromSessionId: agent.id, to: peer.id, type: 'BLOCKER', summary: 'não casa mais' });
+  const alerts = store.listNotifications({ status: 'pending' }).filter((n) => n.kind === 'alert');
+  assert.deepEqual(alerts.map((n) => n.summary), ['revisar #t_1']);
+  assert.equal(store.listOsPendingNotifications().filter((n) => n.kind === 'alert').length, 0);
+});
+
+test('não perturbe cruza a meia-noite', () => {
+  const s = { quiet_hours: { enabled: true, from: '23:00', to: '08:00' } };
+  assert.equal(isQuietNow(s, at(26, 2)), true);
+  assert.equal(isQuietNow(s, at(26, 12)), false);
+  assert.equal(isQuietNow({ quiet_hours: { enabled: false, from: '23:00', to: '08:00' } }, at(26, 2)), false);
+});
+
+test('comando de toast do Windows não executa texto injetado', () => {
+  const cmd = buildOsNotifyCommand('win32', { title: "Nexus · time'x", text: 'a"b $(rm -rf /) `x` <tag>\nlinha 2 ação', url: 'http://127.0.0.1:7899/dashboard#n=n_1' });
+  assert.equal(cmd.file, 'powershell.exe');
+  const i = cmd.args.indexOf('-EncodedCommand');
+  const script = Buffer.from(cmd.args[i + 1], 'base64').toString('utf16le');
+  assert.ok(!script.includes('$(rm'), 'texto não pode aparecer fora de literal');
+  assert.ok(script.includes("time''x"));
+  assert.ok(script.includes('&lt;tag&gt;'));
+  assert.ok(script.includes('ação'));
+  const linux = buildOsNotifyCommand('linux', { title: 'T', text: 'x', url: 'u' });
+  assert.deepEqual(linux, { file: 'notify-send', args: ['T', 'x'] });
+  const mac = buildOsNotifyCommand('darwin', { title: 'T"', text: 'a\\b', url: 'u' });
+  assert.equal(mac.file, 'osascript');
+  assert.match(mac.args[1], /T\\"/);
+});
+
+test('dispatcher agrega rajadas e respeita intervalo', () => {
+  const sent = []; let t = 0;
+  const d = new NotificationDispatcher({ send: (n) => sent.push(n), now: () => t, minIntervalMs: 5000, port: 7899 });
+  d.enqueue({ id: 'n_1', summary: 'a', from_team: 'x' }); d.enqueue({ id: 'n_2', summary: 'b', from_team: 'x' });
+  d.flush(); assert.equal(sent.length, 1); assert.match(sent[0].text, /2 novas notificações/);
+  assert.equal(sent[0].url, 'http://127.0.0.1:7899/dashboard');
+  d.enqueue({ id: 'n_3', summary: 'c', from_team: 'x' }); t = 1000; d.flush(); assert.equal(sent.length, 1);
+  t = 6000; d.flush(); assert.equal(sent.length, 2); assert.match(sent[1].url, /#n=n_3$/);
+  assert.equal(sent[1].title, 'Nexus · x');
 });

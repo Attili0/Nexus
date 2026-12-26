@@ -12,6 +12,7 @@ import {
   checkWindowCapacity,
   findEarliestUserSlot,
   formatLocalShort,
+  isWithinDailyWindow,
   parseTimeInput,
   reservationHoldsUser,
   START_REMINDER_LEAD_MS,
@@ -437,4 +438,56 @@ export function advanceUserReservations(store, nowMs = Date.now()) {
     }
   }
   return { changed, notifications };
+}
+
+const PRIORITY_RANK = { low: 0, normal: 1, high: 2, urgent: 3 };
+
+/** True when native notifications should stay silent right now. */
+export function isQuietNow(settings, nowMs = Date.now()) {
+  const q = settings?.quiet_hours;
+  if (!q || !q.enabled) return false;
+  try {
+    return isWithinDailyWindow(nowMs, q);
+  } catch {
+    return false;
+  }
+}
+
+function ruleMatches(rule, message) {
+  if (!rule || rule.enabled === false) return false;
+  const types = Array.isArray(rule.types) ? rule.types.map((t) => String(t).toUpperCase()) : [];
+  if (types.length > 0 && !types.includes(String(message.type).toUpperCase())) return false;
+  if (rule.min_priority && (PRIORITY_RANK[message.priority] ?? 1) < (PRIORITY_RANK[rule.min_priority] ?? 0)) return false;
+  const teams = Array.isArray(rule.teams) ? rule.teams : [];
+  if (teams.length > 0 && !teams.includes(message.from_team) && !teams.includes(message.to_team)) return false;
+  const scopes = Array.isArray(rule.scopes) ? rule.scopes : [];
+  if (scopes.length > 0 && !scopes.includes(message.scope)) return false;
+  return true;
+}
+
+/**
+ * Turn an AI-to-AI message into an informational `alert` when the user's rules ask for it.
+ * Messages from the user or the scheduler never generate alerts.
+ */
+export function evaluateNotificationRules(store, message) {
+  if (!message || !message.from_session) return null;
+  const from = String(message.from_session);
+  if (from.startsWith('user-') || from.startsWith('system-')) return null;
+  const rules = store.getUserSettings().notification_rules || [];
+  const matched = rules.filter((r) => ruleMatches(r, message));
+  if (matched.length === 0) return null;
+  const now = Number(message.created_at) || Date.now();
+  return store.insertNotification({
+    kind: 'alert',
+    from_session: from,
+    from_team: message.from_team || null,
+    repo_key: message.repo_key || null,
+    priority: message.priority || 'normal',
+    summary: message.summary,
+    action: message.action || null,
+    refs: message.refs || [],
+    origin_msg_id: message.msg_id || message.id || null,
+    os_notified_at: matched.some((r) => r.os_notify !== false) ? undefined : now,
+    created_at: now,
+  });
 }
