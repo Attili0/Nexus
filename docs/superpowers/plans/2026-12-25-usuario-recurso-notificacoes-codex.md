@@ -71,7 +71,7 @@ function makeEnv() {
 
 ---
 
-### Tarefa 1: Remover menções ao documento antigo
+### Task 1: Remover menções ao documento antigo
 
 **Files:**
 - Modify: `.gitignore`, `PROTOCOL.md`, `src/resources.mjs`, `src/store.mjs`, `src/daemon.mjs`, `src/mcp-server.mjs`, `tests/resources-multiteam.test.mjs`, `CLAUDE.md` (local, ignorado)
@@ -80,7 +80,7 @@ function makeEnv() {
 
 - [ ] **Step 1: Listar ocorrências**
 
-Run: `grep -rniE "horários de uso|Regras? [0-9]|Rules? [0-9]" --include=*.mjs --include=*.md . ; grep -n "gpus.md" .gitignore`
+Run: `grep -rniE "gpus\.md|Regras? [0-9]|Rules? [0-9]" --include=*.mjs --include=*.md --include=.gitignore .`
 Expected: ocorrências nos arquivos listados acima.
 
 - [ ] **Step 2: Reescrever cada ocorrência pelo nome do comportamento**
@@ -89,7 +89,7 @@ Remover a linha do `.gitignore`. Em `PROTOCOL.md`, a introdução e a seção 2 
 
 - [ ] **Step 3: Verificar**
 
-Run: `grep -rniE "horários de uso|gpus\.md|Regras? [0-9]|Rules? [0-9]" --include=*.mjs --include=*.md --include=.gitignore . ; npm test`
+Run: `grep -rniE "gpus\.md|Regras? [0-9]|Rules? [0-9]" --include=*.mjs --include=*.md --include=.gitignore . ; npm test`
 Expected: grep sem saída; `pass 14`, `fail 0`.
 
 - [ ] **Step 4: Commit**
@@ -101,7 +101,7 @@ git commit -m "docs: remove referências ao documento antigo de agendamento de G
 
 ---
 
-### Tarefa 2: Recurso `user` e busca de horário respeitando a janela
+### Task 2: Recurso `user` e busca de horário respeitando a janela
 
 **Files:**
 - Modify: `src/resources.mjs`
@@ -177,7 +177,7 @@ git commit -m "feat: recurso user e busca de horário dentro da janela de dispon
 
 ---
 
-### Tarefa 3: Tabelas `notifications` e `user_settings`
+### Task 3: Tabelas `notifications` e `user_settings`
 
 **Files:**
 - Modify: `src/store.mjs`
@@ -244,7 +244,7 @@ test('banco da versão anterior abre e ganha as tabelas novas', () => {
 
 ---
 
-### Tarefa 4: Pedidos da IA e respostas do usuário
+### Task 4: Pedidos da IA e respostas do usuário
 
 **Files:**
 - Create: `src/user-center.mjs`
@@ -332,7 +332,7 @@ test('duas IAs não seguram o mesmo horário do usuário', () => {
 
 ---
 
-### Tarefa 5: Transições temporizadas e convivência com o agendador
+### Task 5: Transições temporizadas e convivência com o agendador
 
 **Files:**
 - Modify: `src/user-center.mjs`, `src/store.mjs`
@@ -402,7 +402,7 @@ test('reserva de jogo sobre compromisso confirmado devolve para pending_user', (
 
 ---
 
-### Tarefa 6: Regras de notificação e aviso nativo do SO
+### Task 6: Regras de notificação e aviso nativo do SO
 
 **Files:**
 - Modify: `src/user-center.mjs`, `src/store.mjs`
@@ -463,7 +463,7 @@ test('dispatcher agrega rajadas e respeita intervalo', () => {
 
 ---
 
-### Tarefa 7: Daemon — ações RPC, endpoints da central e ticker
+### Task 7: Daemon — ações RPC, endpoints da central e ticker
 
 **Files:**
 - Modify: `src/daemon.mjs`
@@ -515,7 +515,7 @@ test('central via HTTP: listar, responder com CSRF, configurar', async () => {
 
 ---
 
-### Tarefa 8: Ferramenta MCP `bridge_user` + regras para os agentes
+### Task 8: Ferramenta MCP `bridge_user` + regras para os agentes
 
 **Files:**
 - Modify: `src/mcp-server.mjs`, `templates/protocol-rule.md`, `templates/bridge-skill.md`
@@ -554,7 +554,7 @@ test('bridge_user via handler MCP: reserve, ask com espera e list', async () => 
 
 ---
 
-### Tarefa 9: CLI `notifications` e `respond`
+### Task 9: CLI `notifications` e `respond`
 
 **Files:**
 - Modify: `bin/bridge.mjs`
@@ -591,7 +591,7 @@ test('CLI lista e responde notificações', () => {
 
 ---
 
-### Tarefa 10: Painel — Notificações, sino, raia USUÁRIO e configurações
+### Task 10: Painel — Notificações, sino, raia USUÁRIO e configurações
 
 **Files:**
 - Modify: `src/dashboard.mjs`
@@ -627,7 +627,7 @@ test('painel contém a central de notificações', () => {
 
 ---
 
-### Tarefa 11: Hooks do Codex
+### Task 11: Hooks do Codex
 
 **Files:**
 - Modify: `src/hooks.mjs`, `src/protocol.mjs`
@@ -675,7 +675,7 @@ test('Codex: SessionStart injeta banner cdx-, PreToolUse nega patch com arquivo 
 
 ---
 
-### Tarefa 12: MCP com engine `codex` e `AMBIGUOUS_SESSION`
+### Task 12: MCP com engine `codex` e `AMBIGUOUS_SESSION`
 
 **Files:**
 - Modify: `src/mcp-server.mjs`, `bin/bridge.mjs`, `src/dashboard.mjs` (selo da engine)
@@ -710,7 +710,7 @@ test('MCP codex recusa adivinhar entre duas sessões', async () => {
 
 ---
 
-### Tarefa 13: Instalador, desinstalador e doctor do Codex
+### Task 13: Instalador, desinstalador e doctor do Codex
 
 **Files:**
 - Modify: `src/installer.mjs`
@@ -763,7 +763,7 @@ test('doctor acusa hooks desligados no Codex', () => {
 
 ---
 
-### Tarefa 14: Documentação final e verificação completa
+### Task 14: Documentação final e verificação completa
 
 **Files:**
 - Modify: `README.md`, `PROTOCOL.md`, `package.json` (descrição e keywords incluem Codex), `CLAUDE.md` (local)
@@ -781,6 +781,6 @@ test('doctor acusa hooks desligados no Codex', () => {
 - [ ] **Step 3: Verificação**
   - Run: `npm test` · Expected: `fail 0`; anotar o total de testes e conferir que bate com o README.
   - Run: `node tests/docker-simulation.mjs` · Expected: termina sem erro.
-  - Run: `grep -rniE "horários de uso|gpus\.md|Regras? [0-9]|Rules? [0-9]" --include=*.mjs --include=*.md .` · Expected: sem saída.
+  - Run: `grep -rniE "gpus\.md|Regras? [0-9]|Rules? [0-9]" --include=*.mjs --include=*.md .` · Expected: sem saída.
   - Run: `grep -c "bridge_user" README.md PROTOCOL.md templates/protocol-rule.md` · Expected: ≥ 1 em cada.
 - [ ] **Step 4: Commit** — `git add README.md PROTOCOL.md package.json && git commit -m "docs: README e protocolo atualizados para usuário como recurso, notificações e Codex"`

@@ -1,6 +1,6 @@
 # Nexus Bridge — Protocolo de Comunicação, Times e Recursos da Máquina
 
-Este documento detalha o protocolo micro-wire, os **3 escopos de mensageria** (`team`, `cross-team`, `open-team`), o **agendador global de hardware (`__machine__`)** inspirado em `horários de uso das gpus.md` e a **prioridade do usuário**.
+Este documento detalha o protocolo micro-wire, os **3 escopos de mensageria** (`team`, `cross-team`, `open-team`), o **agendador global de hardware (`__machine__`)** e a **prioridade do usuário**.
 
 ## 1. Escopos de Mensageria
 
@@ -18,7 +18,7 @@ SUMMARY: Vão liberar a GPU 2 no horário?
 
 ## 2. Modelos de Concorrência por Recurso (`__machine__`)
 
-Inspirado diretamente nas 12 regras de `horários de uso das gpus.md`, mas executado via transações ACID em SQLite WAL (eliminando travas por pasta, edições manuais em tabela Markdown e condições de corrida):
+Executado via transações ACID em SQLite WAL, sem travas por pasta nem condições de corrida:
 
 | Recurso | Especificador | Modelo | Regra de uso |
 | :--- | :--- | :--- | :--- |
@@ -32,11 +32,11 @@ Inspirado diretamente nas 12 regras de `horários de uso das gpus.md`, mas execu
 ## 3. Regras Operacionais Automatizadas
 
 - **Gap-packing (`start_at: "auto"`)**: encontra automaticamente o primeiro intervalo livre que comporte a duração inteira sem atrasar ninguém.
-- **Lembretes automáticos (Regras 11 e 12)**: o daemon dispara `RESOURCE_REMINDER` **10 min antes** do início e **30 min antes** do fim (10 min para turnos `< 2h`).
-- **Atraso emergencial (`extend`, Regra 6)**: recalcula e empurra em cascata apenas as reservas afetadas preservando ordem e duração, notificando cada sessão com `RESOURCE_DELAYED`. **Bloqueado se invadir uma reserva do USUÁRIO.**
-- **Handoff inteligente multi-GPU (`release`, Regra 5)**: ao liberar uma placa, avisa o próximo da fila com `RESOURCE_HANDOFF`. Se o próximo precisar de 2 placas e só 1 liberou, o aviso informa exatamente qual placa ainda falta (`WAIT(gpu:1@...)`).
-- **Coleta de reservas abandonadas (`sweep`, Regra 8)**: fase 1 envia `RESOURCE_CHALLENGE` urgente após 15 min de atraso no início ou fim vencido; fase 2 recolhe após 10 min sem resposta **somente se a GPU estiver ociosa** no `nvidia-smi` (tolerando memória da área de trabalho do Windows). **Nunca encerra processos de outra sessão (Regra 9).**
-- **Prioridade do Usuário (Regra 10)**: reservas `owner_type: "user"` (presets `gaming`, `exclusive` ou `custom`) têm prioridade máxima — adiam automaticamente turnos `scheduled` de agentes e enviam `USER_PREEMPTION` urgente para turnos `in_use`.
+- **Lembretes automáticos**: o daemon dispara `RESOURCE_REMINDER` **10 min antes** do início e **30 min antes** do fim (10 min para turnos `< 2h`).
+- **Atraso emergencial (`extend`)**: recalcula e empurra em cascata apenas as reservas afetadas preservando ordem e duração, notificando cada sessão com `RESOURCE_DELAYED`. **Bloqueado se invadir uma reserva do USUÁRIO.**
+- **Handoff inteligente multi-GPU (`release`)**: ao liberar uma placa, avisa o próximo da fila com `RESOURCE_HANDOFF`. Se o próximo precisar de 2 placas e só 1 liberou, o aviso informa exatamente qual placa ainda falta (`WAIT(gpu:1@...)`).
+- **Coleta de reservas abandonadas (`sweep`)**: fase 1 envia `RESOURCE_CHALLENGE` urgente após 15 min de atraso no início ou fim vencido; fase 2 recolhe após 10 min sem resposta **somente se a GPU estiver ociosa** no `nvidia-smi` (tolerando memória da área de trabalho do Windows). **Nunca encerra processos de outra sessão.**
+- **Prioridade do Usuário**: reservas `owner_type: "user"` (presets `gaming`, `exclusive` ou `custom`) têm prioridade máxima — adiam automaticamente turnos `scheduled` de agentes e enviam `USER_PREEMPTION` urgente para turnos `in_use`.
 
 ## 4. Micro-Wire & Economia de Tokens
 

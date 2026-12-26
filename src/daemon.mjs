@@ -397,7 +397,7 @@ export async function startDaemon({
   }, 3000);
   hwTimer.unref?.();
 
-  // Background 15s reminder ticker (Rules 11 & 12)
+  // Background 15s reminder ticker (start/end countdown reminders)
   const reminderTimer = setInterval(() => {
     try {
       const sent = store.checkReminders();

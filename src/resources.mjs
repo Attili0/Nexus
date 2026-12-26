@@ -246,7 +246,7 @@ function inferUnit(resource) {
 }
 
 /**
- * Elastic `1_or_2` GPU decision rule adapted from `horários de uso das gpus.md`:
+ * Elastic `1_or_2` GPU decision rule:
  * - If machine has >=2 GPUs and NO competing session has GPU demand (`1`/`2`/`1_or_2`), pick 2 GPUs.
  * - If competing demand exists, prefer 1 GPU unless single-GPU duration would exceed 3 hours (180 min).
  */
@@ -500,8 +500,7 @@ export function computeCascadeShifts({ anchor, allReservations, caps }) {
 }
 
 /**
- * Export the current global schedule and team profiles in Markdown format
- * inspired by `horários de uso das gpus.md`.
+ * Export the current global schedule and team profiles in Markdown format.
  */
 export function exportScheduleMarkdown({ reservations = [], profiles = [], hardware = null }) {
   const lines = [

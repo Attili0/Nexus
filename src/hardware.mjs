@@ -377,7 +377,7 @@ export class HardwareMonitor {
 }
 
 /**
- * Determine whether a GPU appears idle enough for Rule 8 abandoned-reservation cleanup.
+ * Determine whether a GPU appears idle enough for abandoned-reservation cleanup.
  * Windows WDDM desktop normally holds ~400-800 MiB VRAM on GPU 0.
  */
 export function isGpuIdleForSweep(gpu) {

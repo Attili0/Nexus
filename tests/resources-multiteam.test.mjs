@@ -45,7 +45,7 @@ test('HardwareMonitor probes real local CPU, RAM, disk, and GPU topology with ca
   assert.ok(snap1.gpus.length >= 1);
   assert.equal(mon.getHistory().length, 1);
 
-  // Windows WDDM ~650 MiB VRAM idle desktop should be considered idle for Rule 8 sweep
+  // Windows WDDM ~650 MiB VRAM idle desktop should be considered idle for abandoned-reservation sweep
   assert.equal(isGpuIdleForSweep({ simulated: false, memoryTotalMb: 4096, memoryUsedMb: 650, utilizationPct: 5 }), true);
   assert.equal(isGpuIdleForSweep({ simulated: false, memoryTotalMb: 4096, memoryUsedMb: 3200, utilizationPct: 85 }), false);
 });
@@ -89,7 +89,7 @@ test('elastic 1_or_2 GPU allocation, gap-packing, additive RAM OOM prevention, a
     assert.equal(solo.env_hint, 'CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0,1');
     store.releaseReservation({ reservationId: solo.reservation.id, status: 'cancelled', sessionId: 'cc-a', caps: SIM_CAPS, nowMs: t0 });
 
-    // 2. Classic example from `horários de uso das gpus.md`:
+    // 2. Classic elastic-allocation example:
     //    A: GPU 1 (09:00-11:00)
     //    B: GPU 2 (09:00-10:00)
     //    C: GPU 1 & 2 (auto -> 11:00-13:00)
@@ -188,7 +188,7 @@ test('User priority gaming reservation preempts/shifts agents and blocks agent e
       store.extendReservation({ reservationId: early.reservation.id, extraMin: 30, sessionId: 'cc-a', caps: SIM_CAPS, nowMs: t0 - 10 * 60000 });
     }, /USER_PRIORITY_CONFLICT/);
 
-    // Rule 8 two-phase abandoned sweep (challenge -> wait grace -> reclaim when GPU idle)
+    // Two-phase abandoned sweep (challenge -> wait grace -> reclaim when GPU idle)
     const overdue = store.reserveResources({
       sessionId: 'cc-a',
       resources: ['gpu:1'],

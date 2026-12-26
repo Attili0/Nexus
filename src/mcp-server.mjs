@@ -155,7 +155,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'bridge_resource',
-    description: 'Coordinate shared machine hardware (GPUs, RAM, CPU, Net, Disk) across all teams with elastic 1_or_2 GPU scheduling, gap-packing, Rule 6 ripple extend, Rule 8 sweep, and live telemetry.',
+    description: 'Coordinate shared machine hardware (GPUs, RAM, CPU, Net, Disk) across all teams with elastic 1_or_2 GPU scheduling, gap-packing, cascading extend, abandoned-reservation sweep, and live telemetry.',
     inputSchema: {
       type: 'object',
       required: ['op'],

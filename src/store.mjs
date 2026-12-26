@@ -1088,7 +1088,7 @@ export class BridgeStore {
 
     const created = this.getReservation(resId);
 
-    // User Priority preemption: cascade scheduled turns & urgently alert overlapping in_use agents (Rule 9: never kill!)
+    // User Priority preemption: cascade scheduled turns & urgently alert overlapping in_use agents (never kill processes!)
     if (isUser) {
       const resLabel = formatResourcesShort(finalRequests);
       for (const r of activeReservations) {
@@ -1145,7 +1145,7 @@ export class BridgeStore {
     const reqs = parseReservationResources(res);
     const active = this.listReservations({ activeOnly: true }).filter((r) => r.id !== reservationId);
 
-    // Check Rule 4: are all required resources clear RIGHT NOW?
+    // Handoff check: are all required resources clear RIGHT NOW?
     const newEnd = nowMs + res.duration_ms;
     const immediateCheck = checkWindowCapacity({
       requests: reqs,
@@ -1262,7 +1262,7 @@ export class BridgeStore {
   }
 
   /**
-   * Emergency ripple-extend (Rule 6). Blocked from encroaching into User Priority reservations!
+   * Emergency ripple-extend. Blocked from encroaching into User Priority reservations!
    */
   extendReservation({ reservationId, extraMin, sessionId = null, caps = null, nowMs = Date.now() }) {
     const res = this.getReservation(reservationId);
@@ -1317,7 +1317,7 @@ export class BridgeStore {
   }
 
   /**
-   * Rule 8 two-phase sweep for abandoned agent reservations:
+   * Two-phase sweep for abandoned agent reservations:
    *  - Phase 1: Challenge overdue scheduled (>15m) or expired in_use reservations.
    *  - Phase 2: Reclaim after 10m silence AND confirmed GPU idle (never kills processes!).
    */
@@ -1373,7 +1373,7 @@ export class BridgeStore {
   }
 
   /**
-   * Rules 11 & 12 countdown reminder check (invoked periodically by daemon).
+   * Countdown reminder check (invoked periodically by daemon).
    */
   checkReminders({ nowMs = Date.now() } = {}) {
     const active = this.listReservations({ activeOnly: true });

@@ -91,7 +91,7 @@ Remover toda referência ao arquivo de regras antigo e à numeração "Regra N" 
 
 As regras continuam descritas pelo nome do comportamento (gap-packing, extensão em
 cascata, handoff, coleta de reservas abandonadas, prioridade do usuário, lembretes).
-Critério de pronto: `grep -rniE "horários de uso|Regra [0-9]|Rules? [0-9]"` sem resultados.
+Critério de pronto: `grep -rniE "gpus\.md|Regras? [0-9]|Rules? [0-9]"` (fora de `docs/superpowers/`) sem resultados.
 
 ## 7. Parte 2.1 — Usuário como recurso reservável
 
