@@ -36,7 +36,7 @@ export function generateId(prefix = 'm') {
 }
 
 export function deriveSessionId(engine, nativeId) {
-  const prefix = engine === 'antigravity' ? 'agy' : engine === 'claude' ? 'cc' : 'cli';
+  const prefix = engine === 'antigravity' ? 'agy' : engine === 'claude' ? 'cc' : engine === 'codex' ? 'cdx' : 'cli';
   if (nativeId && typeof nativeId === 'string') {
     const cleaned = nativeId.trim().replace(/[^A-Za-z0-9-]/g, '');
     if (cleaned.length >= 6) {

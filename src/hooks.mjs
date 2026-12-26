@@ -75,7 +75,17 @@ export function evaluateHook({ engine, event, payload = {}, dbPath = null }) {
       return handleAntigravityHook(event || payload.hookEventName, payload, dbPath);
     }
     if (engine === 'claude') {
-      return handleClaudeHook(event || payload.hook_event_name, payload, dbPath);
+      return handleClaudeStyleHook('claude', event || payload.hook_event_name, payload, dbPath, {
+        nativeIdFallback: process.env.CLAUDE_SESSION_ID || '',
+        extractTargets: claudeTargets,
+      });
+    }
+    if (engine === 'codex') {
+      return handleClaudeStyleHook('codex', event || payload.hook_event_name, payload, dbPath, {
+        nativeIdFallback: '',
+        extractTargets: codexTargets,
+        respectStopHookActive: true,
+      });
     }
     return {};
   } catch {
@@ -206,9 +216,44 @@ function handleAntigravityHook(event, payload, dbPath) {
   return {};
 }
 
-function handleClaudeHook(event, payload, dbPath) {
-  const nativeId = payload.session_id || process.env.CLAUDE_SESSION_ID || '';
-  const sessionId = deriveSessionId('claude', nativeId || null);
+const PATCH_PATH_RE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/;
+
+/**
+ * File paths touched by a Codex `apply_patch` envelope, in order, without repeats.
+ * Paths are returned as written; `toRepoRelativePath` normalizes them later.
+ */
+export function extractApplyPatchPaths(patchText) {
+  if (typeof patchText !== 'string' || !patchText) return [];
+  const out = [];
+  for (const line of patchText.split(/\r?\n/)) {
+    const m = PATCH_PATH_RE.exec(line);
+    if (m && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
+}
+
+function claudeTargets(payload) {
+  const input = payload.tool_input || {};
+  const target = input.file_path || input.notebook_path || input.path || '';
+  return target ? [target] : [];
+}
+
+function codexTargets(payload) {
+  const input = payload.tool_input || {};
+  if (String(payload.tool_name || '') === 'apply_patch') {
+    return extractApplyPatchPaths(input.command || input.patch || input.input || '');
+  }
+  const target = input.file_path || input.path || '';
+  return target ? [target] : [];
+}
+
+/**
+ * Hook handler shared by engines that speak Claude Code's hook format
+ * (Claude Code and Codex): hookSpecificOutput.additionalContext, permissionDecision, Stop block.
+ */
+function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallback = '', extractTargets, respectStopHookActive = false }) {
+  const nativeId = payload.session_id || nativeIdFallback || '';
+  const sessionId = deriveSessionId(engine, nativeId || null);
   const startDir = payload.cwd || process.cwd();
   const repo = resolveRepoInfo(startDir);
   const wakePath = getWakeFilePath(repo.repoRoot, sessionId);
@@ -216,9 +261,11 @@ function handleClaudeHook(event, payload, dbPath) {
 
   // Fast-path PreToolUse: mutual file lock guard (<5ms)
   if (event === 'PreToolUse') {
-    const input = payload.tool_input || {};
-    const targetPath = input.file_path || input.notebook_path || input.path || '';
-    const conflict = findBlockingLock(repo.repoRoot, sessionId, targetPath);
+    let conflict = null;
+    for (const targetPath of extractTargets(payload)) {
+      conflict = findBlockingLock(repo.repoRoot, sessionId, targetPath);
+      if (conflict) break;
+    }
     if (conflict) {
       return {
         hookSpecificOutput: {
@@ -254,6 +301,8 @@ function handleClaudeHook(event, payload, dbPath) {
 
   // Fast-path Stop: block only when unread messages exist (atomic consume prevents loops)
   if (event === 'Stop') {
+    // Codex re-runs Stop after a block with stop_hook_active=true: never block twice in a row.
+    if (respectStopHookActive && payload.stop_hook_active === true) return {};
     if (!fs.existsSync(wakePath)) {
       return {};
     }
@@ -284,7 +333,7 @@ function handleClaudeHook(event, payload, dbPath) {
       if (!hasSeen) {
         const self = store.registerSession({
           sessionId,
-          engine: 'claude',
+          engine,
           nativeId: nativeId || null,
           repoPath: repo.repoRoot,
           markBannerInjected: true,
