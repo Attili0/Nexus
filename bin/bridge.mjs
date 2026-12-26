@@ -23,6 +23,15 @@ import {
   uninstallRepo,
 } from '../src/installer.mjs';
 
+const NOTIF_KIND_LABEL = { reservation_request: 'RESERVATION', question: 'QUESTION', request: 'REQUEST', reminder: 'REMINDER', alert: 'ALERT' };
+
+function formatNotificationLine(n) {
+  const parts = [`#${n.id} [${n.status}] ${NOTIF_KIND_LABEL[n.kind] || n.kind} ${n.from_team || '-'}/${n.from_session || '-'}`];
+  if (n.reservation) parts.push(`${formatLocalShort(n.reservation.start_at)}-${formatLocalShort(n.reservation.end_at)} (${n.reservation.status})`);
+  parts.push(n.summary);
+  return parts.join(' · ');
+}
+
 function parseArgs(argv) {
   const positionals = [];
   const flags = {};
@@ -436,6 +445,49 @@ async function main() {
       break;
     }
 
+    case 'notifications': {
+      const client = new BridgeClient({ autoStartDaemon: false, allowDirectFallback: true });
+      try {
+        const res = await client.call('notifications_list', { status: flags.all ? 'all' : 'pending' });
+        if (flags.json) {
+          console.log(JSON.stringify(res.notifications, null, 2));
+        } else if (res.notifications.length === 0) {
+          console.log(flags.all ? 'Nenhuma notificação.' : 'Nenhuma notificação pendente.');
+        } else {
+          for (const n of res.notifications) console.log(formatNotificationLine(n));
+        }
+      } finally {
+        client.close();
+      }
+      break;
+    }
+
+    case 'respond': {
+      const actionFlags = ['confirm', 'deny', 'reschedule', 'answer', 'done', 'dismiss', 'cancel'].filter((a) => flags[a] !== undefined);
+      if (!flags.id || actionFlags.length !== 1) {
+        process.stderr.write('Usage: bridge respond --id <n_id> (--confirm | --deny [--text ".."] | --reschedule "DD/MM HH:MM" [--duration <min>] | --answer "texto" | --done [--text ".."] | --dismiss | --cancel)\n');
+        process.exit(2);
+      }
+      const action = actionFlags[0];
+      const value = flags[action];
+      const text = action === 'answer' ? String(value === true ? '' : value) : (flags.text ? String(flags.text) : '');
+      const client = new BridgeClient({ autoStartDaemon: false, allowDirectFallback: true });
+      try {
+        const res = await client.call('notification_respond', {
+          id: String(flags.id),
+          action,
+          text,
+          startAt: action === 'reschedule' ? String(value) : null,
+          durationMin: flags.duration ? Number(flags.duration) : null,
+        });
+        const r = res.reservation;
+        console.log(`#${res.notification.id} -> ${res.notification.status}${r ? ` (reserva #${r.id} ${r.status} ${formatLocalShort(r.start_at)}-${formatLocalShort(r.end_at)})` : ''}`);
+      } finally {
+        client.close();
+      }
+      break;
+    }
+
     case 'help':
     default: {
       console.log(`Nexus Bridge (agy-claude-bridge) — Antigravity <-> Claude Code
@@ -450,6 +502,8 @@ Usage:
   bridge schedule [--md]
   bridge reserve-user [--preset gaming|exclusive] [--resources "gpu:0,ram:8GB"] [--start now|"22/12 20:00"] --duration 120 --reason "Jogando"
   bridge cancel-reservation --id <r_id>
+  bridge notifications [--all] [--json]
+  bridge respond --id <n_id> (--confirm | --deny | --reschedule "DD/MM HH:MM" [--duration <min>] | --answer "texto" | --done | --dismiss | --cancel) [--text ".."]
   bridge send [--scope team|cross-team|open-team] [--team <name>] --to <id> --type <TYPE> --summary "..."
   bridge watch [--session <id>] [--repo <path>] [--timeout 600]
   bridge status | peers [--all] | tasks | locks [--global] | context [--global] | inbox --session <id>`);

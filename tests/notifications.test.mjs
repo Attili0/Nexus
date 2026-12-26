@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { BridgeStore } from '../src/store.mjs';
 import { askUser, isQuietNow } from '../src/user-center.mjs';
 import { executeBridgeAction, startDaemon } from '../src/daemon.mjs';
 import { createMcpHandler } from '../src/mcp-server.mjs';
 import { planBrowserNotifications } from '../src/notifier.mjs';
 
+const BRIDGE_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'bridge.mjs');
 const at = (d, h, m = 0) => new Date(2099, 11, d, h, m).getTime(); // hora LOCAL, dezembro/2099 (futuro: transições preguiçosas usam o relógio real)
 function makeEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-notif-'));
@@ -193,4 +196,20 @@ test('bridge_user ask devolve a resposta quando o usuário responde a tempo', as
   const h = createMcpHandler({ client, engine: 'claude', defaultSessionId: agent.id, defaultRepoPath: repo });
   const a = await mcpCall(h, 'bridge_user', { op: 'ask', summary: 'Azul ou verde?', wait_sec: 5 });
   assert.match(a.text, /Verde/);
+});
+
+test('CLI lista e responde notificações', () => {
+  const { dir, store, agent } = makeEnv();
+  const q = askUser(store, { sessionId: agent.id, kind: 'question', summary: 'Verde?' });
+  store.close();
+  const env = { ...process.env, AGY_CLAUDE_BRIDGE_HOME: dir };
+  const out = execFileSync(process.execPath, [BRIDGE_BIN, 'notifications'], { env, encoding: 'utf8' });
+  assert.match(out, new RegExp(`#${q.notification.id} \\[pending\\] QUESTION`));
+  const res = execFileSync(process.execPath, [BRIDGE_BIN, 'respond', '--id', q.notification.id, '--answer', 'sim'], { env, encoding: 'utf8' });
+  assert.match(res, /answered/);
+  const all = execFileSync(process.execPath, [BRIDGE_BIN, 'notifications', '--all', '--json'], { env, encoding: 'utf8' });
+  assert.equal(JSON.parse(all)[0].status, 'answered');
+  const bad = spawnSync(process.execPath, [BRIDGE_BIN, 'respond', '--id', q.notification.id, '--answer', 'x', '--dismiss'], { env, encoding: 'utf8' });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /Usage: bridge respond/);
 });
