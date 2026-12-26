@@ -85,9 +85,9 @@ test('two real MCP stdio subprocesses exchange sync bridge_ask/reply, claude/cha
     agy.notify('notifications/initialized');
     cc.notify('notifications/initialized');
 
-    // 2. Verify lean 8-tool surface (including bridge_resource)
+    // 2. Verify lean 9-tool surface (including bridge_resource and bridge_user)
     const toolsRes = await agy.send('tools/list');
-    assert.equal(toolsRes.result.tools.length, 8);
+    assert.equal(toolsRes.result.tools.length, 9);
     const schemaBytes = Buffer.byteLength(JSON.stringify(toolsRes.result.tools), 'utf8');
     assert.ok(schemaBytes < 9500, `Expected lean tool schemas, got ${schemaBytes}B`);
 

@@ -22,3 +22,9 @@ Você está conectado ao ecossistema **Nexus Bridge (`agy-claude-bridge`)**, que
 ## 4. Código Paralelo & Espera Zero-Token
 - Use `bridge_lock` antes de editar arquivos em paralelo (bloqueio automático em `PreToolUse`).
 - Em espera assíncrona, rode em background: `node "<caminho-do-bridge>/bin/bridge.mjs" watch --session "<seu_session_id>"`.
+
+## 5. Falando com o Usuário (`bridge_user`)
+- **Trabalho humano longo** (assistir vídeo, ouvir áudio, ler texto, testar jogo): `bridge_user({ op: "reserve", summary, action, refs, duration_min })`. O pedido nasce aguardando o usuário — **nunca presuma confirmação**; espere `USER_CONFIRMED`, `USER_RESCHEDULED` ou `USER_DENIED`. A IA não altera o horário do usuário.
+- **Dúvidas**: `bridge_user({ op: "ask", summary, wait_sec })`. **Ações** que só o usuário pode fazer: `op: "request"`.
+- **Pointer-First**: aponte arquivos em `refs`; descreva em `action` exatamente o que o usuário deve observar ou decidir.
+- As respostas chegam como `ANSWER` (com `reply_to`). Se o usuário responder no chat da sua ferramenta, chame `bridge_user({ op: "resolve", notification_id, answer_summary })`. Se não precisar mais, `op: "cancel"`.

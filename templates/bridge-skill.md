@@ -34,3 +34,10 @@ description: Playbooks for high-quality, fast, token-efficient collaboration bet
 - **Cross-Team** (1 specific repo/team): `bridge_send({ scope: "cross-team", target_team: "medlep", type: "QUESTION", summary: "..." })`
 - **Open-Team** (all active teams on PC): `bridge_send({ scope: "open-team", type: "STATUS", summary: "..." })`
 - **Discover teams**: `bridge_status({ scope: "machine" })`
+
+## Workflow F: Pedir tempo ou feedback do usuário
+1. **Reservar o tempo dele**: `bridge_user({ op: "reserve", summary: "Assistir renders/cena3.mp4 e apontar dessincronia de áudio", refs: ["renders/cena3.mp4"], duration_min: 20 })`.
+   - O horário respeita a janela de disponibilidade do usuário e a antecedência mínima; ele confirma, nega ou propõe outro horário.
+2. **Aguardar a decisão**: `USER_CONFIRMED` / `USER_RESCHEDULED` (novo horário) / `USER_DENIED` / `USER_EXPIRED`. Continue outro trabalho enquanto isso.
+3. **No horário** o usuário faz a análise. A resposta chega como `ANSWER`; se ele responder no seu chat, chame `bridge_user({ op: "resolve", notification_id, answer_summary })`.
+4. **Perguntas rápidas**: `bridge_user({ op: "ask", summary: "Paleta A ou B?", refs: ["docs/paletas.md"], wait_sec: 120 })`.

@@ -177,7 +177,41 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'bridge_user',
+    description: 'Talk to the human user: reserve a block of their time for long human work (watch/listen/read/play-test; they confirm, deny or reschedule), ask a question, or make a request. Answers arrive as ANSWER messages. If they answer in your own chat, call resolve.',
+    inputSchema: {
+      type: 'object',
+      required: ['op'],
+      properties: {
+        op: { type: 'string', enum: ['reserve', 'ask', 'request', 'resolve', 'cancel', 'list'] },
+        summary: { type: 'string', description: 'One line: what you need.' },
+        action: { type: 'string', description: 'Instructions for the user.' },
+        refs: { type: 'array', items: { type: 'string' } },
+        body: { type: 'string' },
+        duration_min: { type: 'number' },
+        start_at: { type: 'string', description: 'Preference: "auto", "+2h", "DD/MM HH:MM" or ISO. The user decides.' },
+        priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'] },
+        wait_sec: { type: 'number', description: 'ask/request: wait up to N s (max 300) for the answer.' },
+        notification_id: { type: 'string' },
+        answer_summary: { type: 'string' },
+        session_id: { type: 'string' },
+        repo_path: { type: 'string' },
+      },
+    },
+  },
 ];
+
+const USER_KIND_LABEL = { reservation_request: 'RESERVA', question: 'PERGUNTA', request: 'PEDIDO', reminder: 'LEMBRETE', alert: 'ALERTA' };
+
+function formatUserItem(n) {
+  const res = n.reservation;
+  const parts = [`#${n.id} [${n.status}] ${USER_KIND_LABEL[n.kind] || n.kind}`];
+  if (res) parts.push(`res #${res.id} ${res.status} ${formatLocalShort(res.start_at)}-${formatLocalShort(res.end_at)}`);
+  parts.push(n.summary);
+  if (n.response_text) parts.push(`resposta: ${n.response_text}`);
+  return parts.join(' · ');
+}
 
 export function createMcpHandler({
   client,
@@ -578,6 +612,50 @@ export function createMcpHandler({
           }
           default:
             throw new Error(`Unsupported bridge_resource op: ${args.op}`);
+        }
+      }
+
+      case 'bridge_user': {
+        const common = {
+          sessionId: session.id,
+          summary: args.summary,
+          action: args.action || '',
+          refs: args.refs || [],
+          body: args.body || '',
+          priority: args.priority || 'normal',
+        };
+        switch (args.op) {
+          case 'reserve': {
+            const r = await client.call('user_reserve', { ...common, durationMin: args.duration_min, startAt: args.start_at || 'auto' });
+            const item = formatUserItem({ ...r.notification, reservation: r.reservation });
+            return `USER_RESERVATION_REQUESTED ${item}${r.adjusted ? ' (horário ajustado à disponibilidade do usuário)' : ''}\nAguarde USER_CONFIRMED / USER_RESCHEDULED / USER_DENIED; não presuma confirmação.`;
+          }
+          case 'ask':
+          case 'request': {
+            const r = await client.call('user_ask', { ...common, kind: args.op === 'ask' ? 'question' : 'request' });
+            const waitSec = Math.max(0, Math.min(300, Number(args.wait_sec) || 0));
+            const head = `USER_${args.op.toUpperCase()}_SENT ${formatUserItem(r.notification)}`;
+            if (waitSec > 0) {
+              const w = await client.wait({ kind: 'reply', sessionId: session.id, replyToMsgId: r.origin_msg_id, timeoutSec: waitSec, repoRoot: repo.repoRoot });
+              if (w.found && w.reply) return `${head}\nREPLY RECEIVED:\n${formatCompactMessage(w.reply)}`;
+              return `${head}\ntimed_out after ${waitSec}s — resposta chegará como ANSWER (reply:#${r.origin_msg_id}); continue outro trabalho.`;
+            }
+            return `${head}\nAguardando o usuário; a resposta chegará como ANSWER (reply:#${r.origin_msg_id}).`;
+          }
+          case 'resolve': {
+            const r = await client.call('user_resolve', { sessionId: session.id, notificationId: args.notification_id, answerSummary: args.answer_summary || '' });
+            return `USER_ITEM_RESOLVED #${r.notification.id} [${r.notification.status}]`;
+          }
+          case 'cancel': {
+            const r = await client.call('user_cancel', { sessionId: session.id, notificationId: args.notification_id });
+            return `USER_ITEM_CANCELLED #${r.notification.id} [${r.notification.status}]`;
+          }
+          case 'list': {
+            const r = await client.call('user_list', { sessionId: session.id, status: 'all' });
+            return r.items.length ? r.items.map(formatUserItem).join('\n') : 'Nenhum item com o usuário.';
+          }
+          default:
+            throw new Error(`Unknown bridge_user op: ${args.op}`);
         }
       }
 

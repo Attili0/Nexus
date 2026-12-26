@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { BridgeStore } from '../src/store.mjs';
 import { askUser, isQuietNow } from '../src/user-center.mjs';
-import { startDaemon } from '../src/daemon.mjs';
+import { executeBridgeAction, startDaemon } from '../src/daemon.mjs';
+import { createMcpHandler } from '../src/mcp-server.mjs';
 import { planBrowserNotifications } from '../src/notifier.mjs';
 
 const at = (d, h, m = 0) => new Date(2099, 11, d, h, m).getTime(); // hora LOCAL, dezembro/2099 (futuro: transições preguiçosas usam o relógio real)
@@ -152,4 +153,44 @@ test('mensagem do usuário pelo painel sai do escopo da máquina', async () => {
     assert.equal(row.from_session, 'user-owner');
     assert.equal(row.from_team, 'user');
   } finally { await daemon.close(); }
+});
+
+async function mcpCall(h, name, args) {
+  const res = await h.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+  return { text: res.result.content[0].text, isError: res.result.isError };
+}
+
+test('bridge_user via handler MCP: reserve, ask com espera, list e resolve', async () => {
+  const { store, agent, repo } = makeEnv();
+  const client = { call: async (a, p) => executeBridgeAction(store, a, p), wait: async () => ({ found: false, timed_out: true }) };
+  const h = createMcpHandler({ client, engine: 'claude', defaultSessionId: agent.id, defaultRepoPath: repo });
+  const tools = (await h.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools;
+  assert.ok(tools.some((t) => t.name === 'bridge_user'));
+  const r = await mcpCall(h, 'bridge_user', { op: 'reserve', summary: 'Ouvir mix.wav', refs: ['out/mix.wav'], duration_min: 20 });
+  assert.equal(r.isError, false);
+  assert.match(r.text, /pending_user/);
+  const id = r.text.match(/#(n_[0-9a-f]+)/)[1];
+  const a = await mcpCall(h, 'bridge_user', { op: 'ask', summary: 'Pode?', wait_sec: 1 });
+  assert.match(a.text, /timed_out|aguardando/i);
+  const l = await mcpCall(h, 'bridge_user', { op: 'list' });
+  assert.match(l.text, /Ouvir mix\.wav/);
+  const done = await mcpCall(h, 'bridge_user', { op: 'resolve', notification_id: id, answer_summary: 'ok no chat' });
+  assert.match(done.text, /done|answered/);
+  const bad = await mcpCall(h, 'bridge_user', { op: 'reserve', summary: 'x' });
+  assert.equal(bad.isError, true);
+});
+
+test('bridge_user ask devolve a resposta quando o usuário responde a tempo', async () => {
+  const { store, agent, repo } = makeEnv();
+  const client = {
+    call: async (a, p) => executeBridgeAction(store, a, p),
+    wait: async ({ replyToMsgId, sessionId }) => {
+      const n = store.listNotifications({ status: 'pending' })[0];
+      executeBridgeAction(store, 'notification_respond', { id: n.id, action: 'answer', text: 'Verde' });
+      return { found: true, timed_out: false, reply: store.findReply(replyToMsgId, sessionId) };
+    },
+  };
+  const h = createMcpHandler({ client, engine: 'claude', defaultSessionId: agent.id, defaultRepoPath: repo });
+  const a = await mcpCall(h, 'bridge_user', { op: 'ask', summary: 'Azul ou verde?', wait_sec: 5 });
+  assert.match(a.text, /Verde/);
 });
