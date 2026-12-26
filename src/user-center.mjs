@@ -13,6 +13,8 @@ import {
   findEarliestUserSlot,
   formatLocalShort,
   parseTimeInput,
+  reservationHoldsUser,
+  START_REMINDER_LEAD_MS,
   USER_RESOURCE,
 } from './resources.mjs';
 
@@ -117,7 +119,7 @@ export function requestUserReservation(store, {
   if (!Number.isFinite(minutes) || minutes <= 0) throw fail('INVALID_DURATION', 'duration_min must be > 0.');
   const durationMs = Math.round(minutes * 60000);
 
-  store.advanceUserReservations?.(nowMs);
+  store.advanceUserReservations(nowMs);
   const settings = store.getUserSettings();
   const requested = parseTimeInput(startAt, nowMs);
   const slot = findEarliestUserSlot({
@@ -204,7 +206,7 @@ function completeReservationIfActive(store, res, nowMs) {
  * action: confirm | deny | reschedule | cancel | answer | done | dismiss
  */
 export function respondToNotification(store, { id, action, text = '', startAt = null, durationMin = null, nowMs = Date.now() }) {
-  store.advanceUserReservations?.(nowMs);
+  store.advanceUserReservations(nowMs);
   const n = requireNotification(store, id);
   requireOpen(n);
   let res = n.reservation_id ? store.getReservation(n.reservation_id) : null;
@@ -353,4 +355,86 @@ export function listUserItems(store, { sessionId = null, status = 'all', limit =
     ...n,
     reservation: n.reservation_id ? store.getReservation(n.reservation_id) : null,
   }));
+}
+
+function findReservationNotification(store, reservationId) {
+  const row = store.db.prepare(
+    "SELECT id FROM notifications WHERE reservation_id = ? AND kind = 'reservation_request' ORDER BY created_at DESC LIMIT 1",
+  ).get(reservationId);
+  return row ? store.getNotification(row.id) : null;
+}
+
+/**
+ * A user-priority reservation pushed an attention slot: it needs the user's confirmation again.
+ */
+export function reopenUserReservationRequest(store, reservationId, nowMs = Date.now()) {
+  store.db.prepare(
+    "UPDATE resource_reservations SET status = 'pending_user', notified_start_soon = 0, notified_end_soon = 0, updated_at = ? WHERE id = ?",
+  ).run(nowMs, reservationId);
+  const n = findReservationNotification(store, reservationId);
+  if (!n) return null;
+  store.db.prepare(
+    "UPDATE notifications SET status = 'pending', responded_at = NULL, response_text = NULL, os_notified_at = NULL, updated_at = ? WHERE id = ?",
+  ).run(nowMs, n.id);
+  return store.getNotification(n.id);
+}
+
+/**
+ * Time-driven transitions of attention reservations (AI-requested slots on the user's time):
+ * pending_user → expired at start; scheduled → in_use at start; in_use → completed at end
+ * (USER_TIMEOUT, item stays answerable); user reminder 10 min before a confirmed start.
+ */
+export function advanceUserReservations(store, nowMs = Date.now()) {
+  const changed = [];
+  const notifications = [];
+  const rows = store.db.prepare(
+    "SELECT * FROM resource_reservations WHERE owner_type = 'agent' AND status IN ('pending_user', 'scheduled', 'in_use') ORDER BY start_at ASC",
+  ).all().filter(reservationHoldsUser);
+
+  for (let r of rows) {
+    const n = findReservationNotification(store, r.id);
+    if (r.status === 'pending_user' && r.start_at <= nowMs) {
+      setReservation(store, r.id, { status: 'expired' }, nowMs);
+      changed.push({ id: r.id, from: 'pending_user', to: 'expired' });
+      if (n && OPEN_STATUSES.includes(n.status)) {
+        store.updateNotification(n.id, { status: 'expired', updated_at: nowMs });
+        sendToAgent(store, n, {
+          type: 'USER_EXPIRED',
+          summary: `Pedido #${r.id} expirou sem resposta do usuário`,
+          action: 'Peça outro horário com bridge_user({ op: "reserve" }) se ainda precisar.',
+        });
+      }
+      continue;
+    }
+    if (r.status === 'scheduled' && r.start_at > nowMs && r.start_at - nowMs <= START_REMINDER_LEAD_MS && !r.notified_start_soon) {
+      setReservation(store, r.id, { notified_start_soon: 1 }, nowMs);
+      notifications.push(store.insertNotification({
+        kind: 'reminder',
+        from_session: r.session_id,
+        from_team: r.team_name,
+        repo_key: r.repo_key,
+        priority: 'high',
+        summary: `Em ${Math.max(1, Math.round((r.start_at - nowMs) / 60000))} min (${windowLabel(r)}): ${r.reason || 'compromisso com IA'}`,
+        reservation_id: r.id,
+        origin_msg_id: n?.origin_msg_id || null,
+        created_at: nowMs,
+      }));
+    }
+    if (r.status === 'scheduled' && r.start_at <= nowMs) {
+      r = setReservation(store, r.id, { status: 'in_use' }, nowMs);
+      changed.push({ id: r.id, from: 'scheduled', to: 'in_use' });
+    }
+    if (r.status === 'in_use' && r.end_at <= nowMs) {
+      setReservation(store, r.id, { status: 'completed' }, nowMs);
+      changed.push({ id: r.id, from: 'in_use', to: 'completed' });
+      if (n) {
+        sendToAgent(store, n, {
+          type: 'USER_TIMEOUT',
+          summary: `Horário #${r.id} terminou sem resposta do usuário`,
+          action: 'A resposta ainda pode chegar pela central; não bloqueie o trabalho esperando.',
+        });
+      }
+    }
+  }
+  return { changed, notifications };
 }

@@ -464,13 +464,17 @@ export function pickEarliestGpuCombination({ count, fixedRequests, earliestStart
  * Preserves order & duration of downstream reservations; leaves unaffected turns intact.
  */
 export function computeCascadeShifts({ anchor, allReservations, caps }) {
-  // Clone mutable view
-  const fixed = [
-    ...allReservations.filter((r) => r.id !== anchor.id && (r.status === 'in_use' || r.owner_type === 'user')),
-    anchor,
-  ];
-  const downstream = allReservations
-    .filter((r) => r.id !== anchor.id && r.status === 'scheduled' && r.owner_type !== 'user')
+  // Attention slots (AI-requested time of the user) only move when the user's own
+  // priority reservation is the anchor; agent cascades treat them as fixed.
+  const userAnchor = anchor.owner_type === 'user';
+  const isAttention = (r) => r.owner_type !== 'user' && reservationHoldsUser(r);
+  const movable = (r) => (isAttention(r)
+    ? userAnchor && ACTIVE_RESERVATION_STATUSES.includes(r.status)
+    : r.status === 'scheduled' && r.owner_type !== 'user');
+  const others = allReservations.filter((r) => r.id !== anchor.id);
+  const fixed = [...others.filter((r) => !movable(r)), anchor];
+  const downstream = others
+    .filter(movable)
     .sort((a, b) => a.start_at - b.start_at || a.created_at - b.created_at);
 
   const placed = [...fixed];

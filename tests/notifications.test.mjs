@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { BridgeStore } from '../src/store.mjs';
 
-const at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime(); // hora LOCAL, dezembro/2026
+const at = (d, h, m = 0) => new Date(2099, 11, d, h, m).getTime(); // hora LOCAL, dezembro/2099 (futuro: transições preguiçosas usam o relógio real)
 function makeEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-notif-'));
   const repo = path.join(dir, 'medlep');

@@ -13,7 +13,7 @@ import { BridgeStore } from '../src/store.mjs';
 import { askUser, requestUserReservation, respondToNotification, resolveNotification, cancelUserItem, listUserItems } from '../src/user-center.mjs';
 
 const SIM_CAPS = { gpuCount: 2, gpuIds: ['gpu:0', 'gpu:1'], ramTotalMb: 32768, ramReservableMb: 16384, cpuCores: 16, netCapacityPct: 100, diskCapacityPct: 100 };
-const at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime(); // hora LOCAL, dezembro/2026
+const at = (d, h, m = 0) => new Date(2099, 11, d, h, m).getTime(); // hora LOCAL, dezembro/2099 (futuro: transições preguiçosas usam o relógio real)
 function makeEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-user-'));
   const repo = path.join(dir, 'medlep');
@@ -140,4 +140,72 @@ test('IA resolve quando o usuário respondeu no chat e pode cancelar o que pediu
   assert.equal(cancelUserItem(store, { sessionId: agent.id, notificationId: q.notification.id }).status, 'dismissed');
   assert.equal(listUserItems(store, { sessionId: agent.id }).length, 2);
   assert.ok(listUserItems(store, { sessionId: agent.id }).find((x) => x.reservation).reservation.id);
+});
+
+test('pedido sem resposta expira no início; confirmado vira in_use e depois timeout', () => {
+  const { store, agent } = makeEnv();
+  const a = requestUserReservation(store, { sessionId: agent.id, summary: 'A', durationMin: 30, nowMs: at(26, 10) });
+  store.advanceUserReservations(at(26, 10, 16));
+  assert.equal(store.getReservation(a.reservation.id).status, 'expired');
+  assert.equal(store.getNotification(a.notification.id).status, 'expired');
+  const b = requestUserReservation(store, { sessionId: agent.id, summary: 'B', durationMin: 30, nowMs: at(26, 11) });
+  respondToNotification(store, { id: b.notification.id, action: 'confirm', nowMs: at(26, 11) });
+  store.advanceUserReservations(b.reservation.start_at);
+  assert.equal(store.getReservation(b.reservation.id).status, 'in_use');
+  store.advanceUserReservations(b.reservation.end_at + 1);
+  assert.equal(store.getReservation(b.reservation.id).status, 'completed');
+  const types = store.consumePendingMessages(agent.id).map((m) => m.type);
+  assert.ok(types.includes('USER_EXPIRED') && types.includes('USER_TIMEOUT'));
+  respondToNotification(store, { id: b.notification.id, action: 'done', text: 'visto', nowMs: b.reservation.end_at + 60000 });
+});
+
+test('lembrete ao usuário 10 min antes', () => {
+  const { store, agent } = makeEnv();
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'A', durationMin: 30, startAt: at(26, 15), nowMs: at(26, 10) });
+  respondToNotification(store, { id: r.notification.id, action: 'confirm', nowMs: at(26, 10) });
+  store.advanceUserReservations(at(26, 14, 49));
+  assert.ok(!store.listNotifications({ status: 'pending' }).some((n) => n.kind === 'reminder'));
+  store.advanceUserReservations(at(26, 14, 51));
+  store.advanceUserReservations(at(26, 14, 52));
+  const reminders = store.listNotifications({ status: 'pending' }).filter((n) => n.kind === 'reminder' && n.reservation_id === r.reservation.id);
+  assert.equal(reminders.length, 1);
+});
+
+test('IA não mexe no horário do usuário via bridge_resource', () => {
+  const { store, agent } = makeEnv();
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'A', durationMin: 30, nowMs: at(26, 10) });
+  assert.throws(() => store.extendReservation({ reservationId: r.reservation.id, extraMin: 30, sessionId: agent.id, caps: SIM_CAPS }), /USER_RESOURCE_READONLY/);
+  assert.throws(() => store.activateReservation({ reservationId: r.reservation.id, sessionId: agent.id, caps: SIM_CAPS }), /USER_RESOURCE_READONLY/);
+  assert.throws(() => store.releaseReservation({ reservationId: r.reservation.id, sessionId: agent.id, caps: SIM_CAPS }), /USER_RESOURCE_READONLY/);
+});
+
+test('extend de outra IA não move o compromisso do usuário', () => {
+  const { store, agent, repo } = makeEnv();
+  const now = at(26, 10);
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'A', durationMin: 30, startAt: at(26, 12), nowMs: now });
+  respondToNotification(store, { id: r.notification.id, action: 'confirm', nowMs: now });
+  const gpu = store.reserveResources({ sessionId: agent.id, repoPath: repo, resources: ['gpu:0'], startAt: at(26, 11), durationMin: 60, caps: SIM_CAPS, nowMs: now });
+  store.extendReservation({ reservationId: gpu.reservation.id, extraMin: 120, sessionId: agent.id, caps: SIM_CAPS, nowMs: now });
+  assert.equal(store.getReservation(r.reservation.id).start_at, at(26, 12));
+});
+
+test('reserva de jogo sobre compromisso confirmado devolve para pending_user', () => {
+  const { store, agent } = makeEnv();
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'A', durationMin: 30, startAt: at(26, 15), nowMs: at(26, 10) });
+  respondToNotification(store, { id: r.notification.id, action: 'confirm', nowMs: at(26, 10) });
+  store.reserveResources({ ownerType: 'user', preset: 'gaming', startAt: at(26, 14, 30), durationMin: 120, caps: SIM_CAPS, nowMs: at(26, 10) });
+  const moved = store.getReservation(r.reservation.id);
+  assert.equal(moved.status, 'pending_user');
+  assert.ok(moved.start_at >= at(26, 16, 30));
+  const pending = store.listNotifications({ status: 'pending' }).filter((n) => n.kind === 'reservation_request' && n.reservation_id === r.reservation.id);
+  assert.equal(pending.length, 1);
+  assert.ok(store.consumePendingMessages(agent.id).some((m) => m.type === 'RESOURCE_DELAYED'));
+});
+
+test('sweep ignora reservas do usuário', () => {
+  const { store, agent } = makeEnv();
+  const r = requestUserReservation(store, { sessionId: agent.id, summary: 'A', durationMin: 30, nowMs: at(26, 10) });
+  respondToNotification(store, { id: r.notification.id, action: 'confirm', nowMs: at(26, 10) });
+  store.sweepAbandonedReservations({ caps: SIM_CAPS, nowMs: r.reservation.start_at + 20 * 60000, hardwareSnapshot: { gpus: [] } });
+  assert.notEqual(store.getReservation(r.reservation.id).status, 'reclaimed');
 });

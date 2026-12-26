@@ -46,7 +46,9 @@ import {
   USER_PRIORITY_LEVEL,
   ACTIVE_RESERVATION_STATUSES,
   parseClockHHMM,
+  reservationHoldsUser,
 } from './resources.mjs';
+import { advanceUserReservations as advanceUserReservationsImpl, reopenUserReservationRequest } from './user-center.mjs';
 import { isGpuIdleForSweep } from './hardware.mjs';
 
 export const GLOBAL_REPO_KEY = '__machine__';
@@ -242,6 +244,12 @@ function validateClockWindow(name, win) {
   }
 }
 
+function userResourceReadonly(res) {
+  const err = new Error(`USER_RESOURCE_READONLY: #${res.id} is time on the user's agenda; use bridge_user cancel/resolve instead.`);
+  err.code = 'USER_RESOURCE_READONLY';
+  return err;
+}
+
 function hydrateNotification(row) {
   if (!row) return null;
   return { ...row, refs: safeParseArray(row.refs_json) };
@@ -357,10 +365,12 @@ export class BridgeStore {
   }
 
   getNotification(id) {
+    this.advanceUserReservations();
     return hydrateNotification(this.db.prepare('SELECT * FROM notifications WHERE id = ?').get(id));
   }
 
   listNotifications({ status = 'pending', sessionId = null, limit = 100 } = {}) {
+    this.advanceUserReservations();
     const where = [];
     const args = [];
     if (status && status !== 'all') {
@@ -411,6 +421,17 @@ export class BridgeStore {
       body_inline: payload.bodyInline,
       artifact_path: payload.artifactPath,
     };
+  }
+
+  /** Time-driven transitions of attention reservations; re-entrancy safe, called lazily on reads. */
+  advanceUserReservations(nowMs = Date.now()) {
+    if (this._advancingUser) return { changed: [], notifications: [] };
+    this._advancingUser = true;
+    try {
+      return advanceUserReservationsImpl(this, nowMs);
+    } finally {
+      this._advancingUser = false;
+    }
   }
 
   listOsPendingNotifications() {
@@ -1125,6 +1146,7 @@ export class BridgeStore {
   }
 
   listReservations({ activeOnly = false, includeCompleted = false } = {}) {
+    this.advanceUserReservations();
     if (activeOnly || !includeCompleted) {
       return this.db.prepare(
         `SELECT * FROM resource_reservations WHERE status IN (${ACTIVE_RESERVATION_STATUSES.map((st) => `'${st}'`).join(', ')}) ORDER BY start_at ASC, created_at ASC`,
@@ -1301,7 +1323,7 @@ export class BridgeStore {
     if (isUser) {
       const resLabel = formatResourcesShort(finalRequests);
       for (const r of activeReservations) {
-        if (r.status === 'in_use' && r.owner_type !== 'user' && r.start_at < finalEnd && r.end_at > finalStart) {
+        if (r.status === 'in_use' && r.owner_type !== 'user' && !reservationHoldsUser(r) && r.start_at < finalEnd && r.end_at > finalStart) {
           const overlapReqs = parseReservationResources(r).filter((x) => finalRequests.some((u) => u.resource === x.resource));
           if (overlapReqs.length > 0) {
             const msg = this._notifyReservationEvent({
@@ -1320,6 +1342,9 @@ export class BridgeStore {
       for (const s of shifted) {
         this.db.prepare('UPDATE resource_reservations SET start_at = ?, end_at = ?, notified_start_soon = 0, updated_at = ? WHERE id = ?')
           .run(s.newStart, s.newEnd, nowMs, s.reservation.id);
+        if (reservationHoldsUser(s.reservation) && s.reservation.owner_type !== 'user') {
+          reopenUserReservationRequest(this, s.reservation.id, nowMs);
+        }
         const msg = this._notifyReservationEvent({
           toSessionId: s.reservation.session_id,
           type: 'RESOURCE_DELAYED',
@@ -1347,6 +1372,7 @@ export class BridgeStore {
   activateReservation({ reservationId, sessionId, caps = null, nowMs = Date.now() }) {
     const res = this.getReservation(reservationId);
     if (!res) throw new Error(`Reservation "${reservationId}" not found.`);
+    if (res.owner_type === 'agent' && reservationHoldsUser(res)) throw userResourceReadonly(res);
     if (res.owner_type !== 'user' && sessionId && res.session_id !== sessionId) {
       throw new Error(`PERMISSION_DENIED: Reservation #${reservationId} belongs to ${res.session_id}.`);
     }
@@ -1407,6 +1433,7 @@ export class BridgeStore {
   releaseReservation({ reservationId, status = 'completed', sessionId = null, force = false, caps = null, nowMs = Date.now() }) {
     const res = this.getReservation(reservationId);
     if (!res) throw new Error(`Reservation "${reservationId}" not found.`);
+    if (!force && res.owner_type === 'agent' && reservationHoldsUser(res)) throw userResourceReadonly(res);
     if (!force && res.owner_type !== 'user' && sessionId && res.session_id !== sessionId) {
       throw new Error(`PERMISSION_DENIED: Reservation #${reservationId} belongs to ${res.session_id}.`);
     }
@@ -1476,6 +1503,7 @@ export class BridgeStore {
   extendReservation({ reservationId, extraMin, sessionId = null, caps = null, nowMs = Date.now() }) {
     const res = this.getReservation(reservationId);
     if (!res) throw new Error(`Reservation "${reservationId}" not found.`);
+    if (res.owner_type === 'agent' && reservationHoldsUser(res)) throw userResourceReadonly(res);
     if (res.owner_type !== 'user' && sessionId && res.session_id !== sessionId) {
       throw new Error(`PERMISSION_DENIED: Reservation #${reservationId} belongs to ${res.session_id}.`);
     }
@@ -1537,7 +1565,7 @@ export class BridgeStore {
     const gpuMap = new Map((hardwareSnapshot?.gpus || []).map((g) => [g.id, g]));
 
     for (const r of active) {
-      if (r.owner_type === 'user') continue;
+      if (r.owner_type === 'user' || reservationHoldsUser(r)) continue;
       const isOverdueStart = r.status === 'scheduled' && (nowMs - r.start_at) > ABANDON_START_GRACE_MS;
       const isExpiredEnd = r.status === 'in_use' && nowMs > r.end_at;
       if (!isOverdueStart && !isExpiredEnd) continue;
@@ -1589,7 +1617,7 @@ export class BridgeStore {
     const sent = [];
 
     for (const r of active) {
-      if (r.owner_type === 'user') continue;
+      if (r.owner_type === 'user' || reservationHoldsUser(r)) continue;
       if (r.status === 'scheduled' && !r.notified_start_soon && r.start_at > nowMs && (r.start_at - nowMs) <= START_REMINDER_LEAD_MS) {
         this.db.prepare('UPDATE resource_reservations SET notified_start_soon = 1 WHERE id = ?').run(r.id);
         this._notifyReservationEvent({
