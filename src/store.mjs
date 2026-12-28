@@ -580,6 +580,11 @@ export class BridgeStore {
     return this.getSession(id);
   }
 
+  /** Mantém na lista do time uma sessão que está parada, mas escutando. */
+  touchSession(sessionId) {
+    this.db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(Date.now(), sessionId);
+  }
+
   getSession(sessionId) {
     if (!sessionId) return null;
     return this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId) || null;

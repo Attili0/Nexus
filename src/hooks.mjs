@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   getLocksSnapshotPath,
   getSeenFilePath,
@@ -8,6 +9,8 @@ import {
   toRepoRelativePath,
   writeJsonAtomic,
 } from './paths.mjs';
+import { hasWakeSignal, takeWake, waitForWake } from './listen.mjs';
+import { readState, writeState } from './presence.mjs';
 import { deriveSessionId, formatInboxBlock } from './protocol.mjs';
 import { BridgeStore, formatPeerShort } from './store.mjs';
 
@@ -84,7 +87,6 @@ export function evaluateHook({ engine, event, payload = {}, dbPath = null }) {
       return handleClaudeStyleHook('codex', event || payload.hook_event_name, payload, dbPath, {
         nativeIdFallback: '',
         extractTargets: codexTargets,
-        respectStopHookActive: true,
       });
     }
     return {};
@@ -95,13 +97,103 @@ export function evaluateHook({ engine, event, payload = {}, dbPath = null }) {
   }
 }
 
-function handleAntigravityHook(event, payload, dbPath) {
+/**
+ * Executa o hook como a ferramenta o chama, inclusive a espera da escuta.
+ * Falha sempre aberta: qualquer erro vira "nada a dizer".
+ */
+export async function runHook({ engine, event, payload = {}, dbPath = null }) {
+  const name = event || payload.hook_event_name || payload.hookEventName;
+  try {
+    if (engine === 'claude' && name === 'Listen') {
+      if (listeningDisabledByEnv()) return { stdout: '', stderr: '', code: 0 };
+      const { sessionId, repo } = claudeStyleContext('claude', payload, process.env.CLAUDE_SESSION_ID || '');
+      const r = await waitForWake({ sessionId, engine, repoRoot: repo.repoRoot, dbPath });
+      // Código 2 com asyncRewake: o Claude Code acorda a sessão parada com o texto de stderr.
+      return r.reason === 'message' ? { stdout: '', stderr: r.text, code: 2 } : { stdout: '', stderr: '', code: 0 };
+    }
+    let out = evaluateHook({ engine, event, payload, dbPath });
+    if (name === 'Stop' && Object.keys(out).length === 0 && !listeningDisabledByEnv()) {
+      if (engine === 'codex') {
+        const { sessionId, repo } = claudeStyleContext('codex', payload, '');
+        const r = await waitForWake({ sessionId, engine, repoRoot: repo.repoRoot, dbPath });
+        if (r.reason === 'message') out = { decision: 'block', reason: r.text };
+      } else if (engine === 'antigravity' && antigravityMayListen(payload)) {
+        const { sessionId, repo } = antigravityContext(payload);
+        const r = await waitForWake({ sessionId, engine, repoRoot: repo.repoRoot, dbPath, interrupted: antigravityUserQueue(payload) });
+        if (r.reason === 'message') out = { decision: 'continue', reason: r.text };
+      }
+    }
+    return { stdout: `${JSON.stringify(out)}\n`, stderr: '', code: 0 };
+  } catch {
+    return { stdout: name === 'Listen' ? '' : '{}\n', stderr: '', code: 0 };
+  }
+}
+
+/** Execuções sem janela (`codex exec`, `agy -p`) não devem ficar presas esperando mensagens. */
+function listeningDisabledByEnv() {
+  return ['1', 'true'].includes(String(process.env.AGY_CLAUDE_BRIDGE_NO_LISTEN || '').toLowerCase());
+}
+
+function antigravityMayListen(payload) {
+  if (payload.fullyIdle === false) return false;
+  if (['USER_CANCELED', 'ERROR'].includes(payload.terminationReason)) return false;
+  // Um subagente parado na espera prenderia o agente que o chamou.
+  return !payload.rootConversationId || payload.rootConversationId === payload.conversationId;
+}
+
+/**
+ * Enquanto o hook Stop espera, o Antigravity põe na fila o que o usuário escreve e grava um
+ * arquivo em `messages/undelivered`. Vê-lo é o sinal para devolver a vez. A pasta não é documentada.
+ */
+function antigravityUserQueue(payload) {
+  if (!payload.artifactDirectoryPath) return () => false;
+  const dir = path.join(payload.artifactDirectoryPath, '.system_generated', 'messages', 'undelivered');
+  return () => {
+    try { return fs.readdirSync(dir).length > 0; } catch { return false; }
+  };
+}
+
+/** Marca a sessão como trabalhando. Grava no máximo a cada 30 s, para não pesar nos hooks. */
+function markActive(repoRoot, sessionId, { userSpoke = false } = {}) {
+  try {
+    const s = readState(repoRoot, sessionId);
+    const reset = userSpoke && Boolean(s?.wakes || s?.braked);
+    if (s?.state === 'active' && !reset && Date.now() - s.updated_at < 30000) return;
+    writeState(repoRoot, sessionId, { state: 'active', token: null, ...(reset ? { wakes: 0, braked: false } : {}) });
+  } catch { /* o estado é só informativo */ }
+}
+
+/** Entrega imediata no fim da vez; null se não há nada que peça ação ou se o freio atuou. */
+function takeWakeText(sessionId, repoRoot, dbPath) {
+  if (!hasWakeSignal(repoRoot, sessionId)) return null;
+  const store = new BridgeStore(dbPath || undefined);
+  try {
+    return takeWake({ store, sessionId, repoRoot })?.text || null;
+  } finally {
+    store.close();
+  }
+}
+
+function antigravityContext(payload) {
   const nativeId = payload.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || '';
   const sessionId = deriveSessionId('antigravity', nativeId || null);
   const startDir = (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0])
     || payload.cwd
     || process.cwd();
-  const repo = resolveRepoInfo(startDir);
+  return { nativeId, sessionId, repo: resolveRepoInfo(startDir) };
+}
+
+function claudeStyleContext(engine, payload, nativeIdFallback) {
+  const nativeId = payload.session_id || nativeIdFallback || '';
+  return {
+    nativeId,
+    sessionId: deriveSessionId(engine, nativeId || null),
+    repo: resolveRepoInfo(payload.cwd || process.cwd()),
+  };
+}
+
+function handleAntigravityHook(event, payload, dbPath) {
+  const { nativeId, sessionId, repo } = antigravityContext(payload);
   const wakePath = getWakeFilePath(repo.repoRoot, sessionId);
   const seenPath = getSeenFilePath(repo.repoRoot, sessionId);
 
@@ -119,26 +211,21 @@ function handleAntigravityHook(event, payload, dbPath) {
     return { decision: 'allow' };
   }
 
-  // Fast-path Stop: if no `.wake` file exists, exit immediately
+  // Stop: continua a vez se houver mensagem que peça ação (a espera fica em runHook)
   if (event === 'Stop') {
-    if (!fs.existsSync(wakePath)) {
-      return {};
+    if (!antigravityMayListen(payload)) {
+      writeState(repo.repoRoot, sessionId, { state: 'idle', token: null });
+      if (payload.terminationReason === 'USER_CANCELED') return {};
     }
-    const store = new BridgeStore(dbPath || undefined);
-    try {
-      const msgs = store.consumePendingMessages(sessionId, { repoRoot: repo.repoRoot });
-      if (msgs.length === 0) return {};
-      return {
-        decision: 'continue',
-        reason: formatInboxBlock(msgs, sessionId),
-      };
-    } finally {
-      store.close();
-    }
+    const text = takeWakeText(sessionId, repo.repoRoot, dbPath);
+    return text ? { decision: 'continue', reason: text } : {};
   }
 
   // Fast-path PreInvocation: skip SQLite completely if already seen and no wake file!
   if (event === 'PreInvocation') {
+    // Numa continuação do hook Stop, invocationNum segue contando; 0 é uma vez nova.
+    const userSpoke = payload.invocationNum === 0 && readState(repo.repoRoot, sessionId)?.state !== 'active';
+    markActive(repo.repoRoot, sessionId, { userSpoke });
     const hasWake = fs.existsSync(wakePath);
     const hasSeen = fs.existsSync(seenPath);
     if (!hasWake && hasSeen) {
@@ -251,11 +338,8 @@ function codexTargets(payload) {
  * Hook handler shared by engines that speak Claude Code's hook format
  * (Claude Code and Codex): hookSpecificOutput.additionalContext, permissionDecision, Stop block.
  */
-function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallback = '', extractTargets, respectStopHookActive = false }) {
-  const nativeId = payload.session_id || nativeIdFallback || '';
-  const sessionId = deriveSessionId(engine, nativeId || null);
-  const startDir = payload.cwd || process.cwd();
-  const repo = resolveRepoInfo(startDir);
+function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallback = '', extractTargets }) {
+  const { nativeId, sessionId, repo } = claudeStyleContext(engine, payload, nativeIdFallback);
   const wakePath = getWakeFilePath(repo.repoRoot, sessionId);
   const seenPath = getSeenFilePath(repo.repoRoot, sessionId);
 
@@ -280,6 +364,7 @@ function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallbac
 
   // Fast-path PostToolUse: avoid double-reading right after bridge_inbox; skip SQLite if no wake file!
   if (event === 'PostToolUse') {
+    markActive(repo.repoRoot, sessionId);
     const toolName = String(payload.tool_name || '');
     if (toolName.endsWith('bridge_inbox') || !fs.existsSync(wakePath)) {
       return {};
@@ -299,24 +384,20 @@ function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallbac
     }
   }
 
-  // Fast-path Stop: block only when unread messages exist (atomic consume prevents loops)
+  // Stop: só bloqueia com mensagem que peça ação. O consumo único e o freio impedem laço.
   if (event === 'Stop') {
-    // Codex re-runs Stop after a block with stop_hook_active=true: never block twice in a row.
-    if (respectStopHookActive && payload.stop_hook_active === true) return {};
-    if (!fs.existsSync(wakePath)) {
-      return {};
-    }
-    const store = new BridgeStore(dbPath || undefined);
-    try {
-      const msgs = store.consumePendingMessages(sessionId, { repoRoot: repo.repoRoot });
-      if (msgs.length === 0) return {};
-      return {
-        decision: 'block',
-        reason: formatInboxBlock(msgs, sessionId),
-      };
-    } finally {
-      store.close();
-    }
+    const text = takeWakeText(sessionId, repo.repoRoot, dbPath);
+    return text ? { decision: 'block', reason: text } : {};
+  }
+
+  if (event === 'SessionEnd') {
+    writeState(repo.repoRoot, sessionId, { state: 'idle', token: null }); // encerra a escuta
+    return {};
+  }
+
+  // SessionStart não marca atividade: no Claude Code ele roda junto com a escuta e a derrubaria.
+  if (event === 'UserPromptSubmit') {
+    markActive(repo.repoRoot, sessionId, { userSpoke: !isAutomaticPrompt(payload.prompt) });
   }
 
   // SessionStart / UserPromptSubmit: register session once, deliver any pending messages
@@ -361,6 +442,12 @@ function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallbac
   }
 
   return {};
+}
+
+/** Um despertar pode chegar com cara de fala do usuário; ele não pode zerar o freio. */
+function isAutomaticPrompt(prompt) {
+  const text = String(prompt || '');
+  return text.includes('<BRIDGE_INBOX') || /^\s*<(system-reminder|task-notification)\b/.test(text);
 }
 
 function buildSessionBanner(self, repo, peers) {

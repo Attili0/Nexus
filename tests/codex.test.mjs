@@ -47,10 +47,10 @@ test('Codex: SessionStart injeta banner cdx-, PreToolUse nega patch com arquivo 
   const free = evaluateHook({ engine: 'codex', event: 'PreToolUse', dbPath, payload: { session_id: 'thr_abc12345', cwd: repo, tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: README.md\n*** End Patch' } } });
   assert.deepEqual(free, {});
   store.sendMessage({ repoPath: repo, fromSessionId: 'cc-agent001', to: 'cdx-thrabc12', type: 'QUESTION', summary: 'oi?' });
-  assert.deepEqual(evaluateHook({ engine: 'codex', event: 'Stop', dbPath, payload: { session_id: 'thr_abc12345', cwd: repo, stop_hook_active: true } }), {});
-  const stop = evaluateHook({ engine: 'codex', event: 'Stop', dbPath, payload: { session_id: 'thr_abc12345', cwd: repo, stop_hook_active: false } });
+  const stop = evaluateHook({ engine: 'codex', event: 'Stop', dbPath, payload: { session_id: 'thr_abc12345', cwd: repo, stop_hook_active: true } });
   assert.equal(stop.decision, 'block');
   assert.match(stop.reason, /oi\?/);
+  assert.deepEqual(evaluateHook({ engine: 'codex', event: 'Stop', dbPath, payload: { session_id: 'thr_abc12345', cwd: repo, stop_hook_active: true } }), {}, 'consumo único: sem laço');
 });
 
 async function mcpCall(h, name, args) {

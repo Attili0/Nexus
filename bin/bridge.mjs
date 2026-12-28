@@ -13,7 +13,7 @@ import { BridgeStore, formatPeerShort } from '../src/store.mjs';
 import { isProcessAlive, readDaemonInfo, startDaemon } from '../src/daemon.mjs';
 import { BridgeClient } from '../src/client.mjs';
 import { runStdioMcpServer } from '../src/mcp-server.mjs';
-import { evaluateHook, readStdinUtf8 } from '../src/hooks.mjs';
+import { runHook, readStdinUtf8 } from '../src/hooks.mjs';
 import { formatLocalShort, formatResourcesShort, parseReservationResources } from '../src/resources.mjs';
 import {
   installGlobal,
@@ -192,8 +192,10 @@ async function main() {
       if (raw && raw.trim()) {
         try { payload = JSON.parse(raw); } catch { payload = {}; }
       }
-      const out = evaluateHook({ engine, event, payload });
-      process.stdout.write(`${JSON.stringify(out)}\n`);
+      const { stdout, stderr, code } = await runHook({ engine, event, payload });
+      if (stdout) process.stdout.write(stdout);
+      if (stderr) process.stderr.write(stderr);
+      process.exitCode = code;
       break;
     }
 

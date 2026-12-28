@@ -112,6 +112,19 @@ test('Antigravity and Claude Code hooks enforce strict schemas, mutual locks, an
         fromSessionId: 'agy-1bbc6037',
         to: 'cc-a1b2c3d4',
         type: 'STATUS',
+        summary: 'Só um aviso',
+      });
+      assert.deepEqual(evaluateHook({
+        engine: 'claude',
+        event: 'Stop',
+        dbPath,
+        payload: { session_id: 'a1b2c3d4-9999-0000', cwd: repoDir },
+      }), {}, 'aviso de situação não segura a vez');
+      store.sendMessage({
+        repoPath: repoDir,
+        fromSessionId: 'agy-1bbc6037',
+        to: 'cc-a1b2c3d4',
+        type: 'QUESTION',
         summary: 'Check edge case in engine.ts',
       });
       const ccStop1 = evaluateHook({

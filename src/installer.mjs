@@ -27,6 +27,8 @@ function buildHookCommand(engine, event, bridgeBin = BRIDGE_BIN) {
   return `node "${cmdBin}" hook --engine ${engine} --event ${event}`;
 }
 
+const LISTEN_TIMEOUT_SEC = 86400; // a escuta espera por mensagens até 24 h
+
 function buildAntigravityHooksJson(bridgeBin = BRIDGE_BIN) {
   return {
     [PLUGIN_NAME]: {
@@ -60,7 +62,7 @@ function buildAntigravityHooksJson(bridgeBin = BRIDGE_BIN) {
         {
           type: 'command',
           command: buildHookCommand('antigravity', 'Stop', bridgeBin),
-          timeout: 10,
+          timeout: LISTEN_TIMEOUT_SEC,
         },
       ],
     },
@@ -68,6 +70,17 @@ function buildAntigravityHooksJson(bridgeBin = BRIDGE_BIN) {
 }
 
 function buildClaudeHookEntries(bridgeBin = BRIDGE_BIN) {
+  // Em segundo plano; ao sair com código 2, acorda a sessão parada com a mensagem.
+  const listen = {
+    hooks: [
+      {
+        type: 'command',
+        command: buildHookCommand('claude', 'Listen', bridgeBin),
+        asyncRewake: true,
+        timeout: LISTEN_TIMEOUT_SEC,
+      },
+    ],
+  };
   return {
     SessionStart: [
       {
@@ -79,6 +92,7 @@ function buildClaudeHookEntries(bridgeBin = BRIDGE_BIN) {
           },
         ],
       },
+      { matcher: 'startup|resume|clear', ...listen },
     ],
     UserPromptSubmit: [
       {
@@ -122,6 +136,18 @@ function buildClaudeHookEntries(bridgeBin = BRIDGE_BIN) {
             type: 'command',
             command: buildHookCommand('claude', 'Stop', bridgeBin),
             timeout: 10,
+          },
+        ],
+      },
+      listen,
+    ],
+    SessionEnd: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: buildHookCommand('claude', 'SessionEnd', bridgeBin),
+            timeout: 5,
           },
         ],
       },
@@ -280,16 +306,17 @@ function buildCodexTomlBlock(bridgeBin) {
 }
 
 function buildCodexHookEntries(bridgeBin) {
-  const entry = (event, matcher) => ({
+  const entry = (event, matcher, timeout = 10) => ({
     ...(matcher ? { matcher } : {}),
-    hooks: [{ type: 'command', command: buildHookCommand('codex', event, bridgeBin), timeout: 10 }],
+    hooks: [{ type: 'command', command: buildHookCommand('codex', event, bridgeBin), timeout }],
   });
   return {
     SessionStart: [entry('SessionStart')],
     UserPromptSubmit: [entry('UserPromptSubmit')],
     PreToolUse: [entry('PreToolUse', '^apply_patch$|Edit|Write')],
     PostToolUse: [entry('PostToolUse')], // no matcher = every tool ("*" is not a valid regex)
-    Stop: [entry('Stop')],
+    Stop: [entry('Stop', null, LISTEN_TIMEOUT_SEC)],
+    SessionEnd: [entry('SessionEnd', null, 3)], // o Codex aceita no máximo 3 s
   };
 }
 
