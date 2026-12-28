@@ -14,6 +14,7 @@ import { isProcessAlive, readDaemonInfo, startDaemon } from '../src/daemon.mjs';
 import { BridgeClient } from '../src/client.mjs';
 import { runStdioMcpServer } from '../src/mcp-server.mjs';
 import { runHook, readStdinUtf8 } from '../src/hooks.mjs';
+import { detectSkillFormat, listSkills } from '../src/skills.mjs';
 import { formatLocalShort, formatResourcesShort, parseReservationResources } from '../src/resources.mjs';
 import {
   installGlobal,
@@ -206,11 +207,27 @@ async function main() {
 
     case 'install': {
       const dryRun = Boolean(flags['dry-run']);
+      const skills = flags.skills ? String(flags.skills) : null;
       if (flags.global) {
         const homeDir = flags.home ? String(flags.home) : os.homedir();
-        console.log(JSON.stringify(installGlobal({ homeDir, dryRun }), null, 2));
+        console.log(JSON.stringify(installGlobal({ homeDir, dryRun, skills }), null, 2));
       } else {
-        console.log(JSON.stringify(installRepo(String(flags.repo || process.cwd()), { dryRun }), null, 2));
+        console.log(JSON.stringify(installRepo(String(flags.repo || process.cwd()), { dryRun, skills }), null, 2));
+      }
+      break;
+    }
+
+    case 'skills': {
+      const repo = resolveRepoInfo(flags.repo ? String(flags.repo) : process.cwd());
+      const active = detectSkillFormat({ repoRoot: repo.repoRoot, homeDir: flags.home ? String(flags.home) : os.homedir() });
+      const list = active ? listSkills(active.format) : [];
+      if (flags.json) {
+        console.log(JSON.stringify({ format: active?.format || null, scope: active?.scope || null, skills: list }, null, 2));
+      } else if (!active) {
+        console.log('nenhum formato instalado; rode: bridge install --repo <caminho> [--skills padrao|independentes|roteiro]');
+      } else {
+        console.log(`Formato: ${active.format} (${active.scope === 'global' ? 'global' : 'projeto'})`);
+        for (const s of list) console.log(`  ${s.name}: ${s.purpose}`);
       }
       break;
     }
@@ -495,7 +512,8 @@ async function main() {
       console.log(`Nexus Bridge (agy-claude-bridge) — Antigravity · Claude Code · Codex
 
 Usage:
-  bridge install --repo <path> | --global [--home <dir>] [--dry-run]
+  bridge install --repo <path> | --global [--home <dir>] [--skills padrao|independentes|roteiro] [--dry-run]
+  bridge skills [--repo <path>] [--json]
   bridge uninstall --repo <path> | --global
   bridge doctor [--repo <path>] [--global]
   bridge daemon [--port 7899]

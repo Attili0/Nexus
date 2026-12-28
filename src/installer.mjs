@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureDir, ensureGitExclude, resolveRepoInfo, toCommandPath } from './paths.mjs';
+import { assertSkillFormat, buildSkills, detectSkillFormat, listSkills, removeNexusSkills, renderCatalog, writeSkills } from './skills.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -233,9 +234,68 @@ function mergeMcpJson(mcpJsonPath, bridgeBin, { backup = false } = {}) {
   writeJsonPretty(mcpJsonPath, doc, { backup });
 }
 
-function writeAntigravityPlugin(pluginDir, bridgeBin, ruleText, skillText) {
+/** Pastas de skills de um projeto: Claude Code lê a primeira; Codex e Antigravity, a segunda. */
+function repoSkillDirs(repoRootNative) {
+  return [path.join(repoRootNative, '.claude', 'skills'), path.join(repoRootNative, '.agents', 'skills')];
+}
+
+function globalSkillDirs(homeDir) {
+  return [
+    path.join(homeDir, '.claude', 'skills'),
+    path.join(homeDir, '.agents', 'skills'),
+    path.join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_NAME, 'skills'),
+  ];
+}
+
+/** Remove primeiro: trocar de formato não pode deixar skills do formato anterior. */
+function replaceSkills(dirs, skills) {
+  for (const dir of dirs) {
+    removeNexusSkills(dir);
+    writeSkills(dir, skills);
+  }
+}
+
+/** Formato a instalar no projeto. Havendo instalação global, ela manda e o projeto não ganha cópia. */
+function resolveRepoSkillFormat({ skills, repoRootNative, homeDir }) {
+  if (skills) assertSkillFormat(skills);
+  const global = detectSkillFormat({ homeDir });
+  if (!global) {
+    return { scope: 'repo', format: skills || detectSkillFormat({ repoRoot: repoRootNative })?.format || 'padrao' };
+  }
+  if (skills && skills !== global.format) {
+    const err = new Error(
+      `SKILLS_FORMAT_CONFLICT: a instalação global usa "${global.format}" e as ferramentas dão preferência a ela. ` +
+      `Troque o formato global com "install --global --skills ${skills}" ou remova a instalação global.`,
+    );
+    err.code = 'SKILLS_FORMAT_CONFLICT';
+    throw err;
+  }
+  return global;
+}
+
+function buildRuleText(format) {
+  return loadTemplate('protocol-rule.md').replace('{{CATALOGO}}', () => renderCatalog(format));
+}
+
+function skillsCheck({ repoRootNative = null, homeDir }) {
+  const global = detectSkillFormat({ homeDir });
+  const repo = repoRootNative && detectSkillFormat({ repoRoot: repoRootNative });
+  const fail = (detail) => ({ ok: false, label: 'skills', detail });
+  const active = global || repo;
+  if (!active) return fail('nenhuma skill do Nexus instalada; rode install');
+  if (global && repo && global.format !== repo.format) {
+    return fail(`o projeto usa "${repo.format}" e a instalação global usa "${global.format}"; rode install no projeto para ficar com a global`);
+  }
+  const dirs = global ? globalSkillDirs(homeDir) : repoSkillDirs(repoRootNative);
+  const missing = dirs.flatMap((dir) => listSkills(active.format)
+    .map((s) => path.join(dir, s.name, 'SKILL.md'))
+    .filter((file) => !fs.existsSync(file)));
+  if (missing.length > 0) return fail(`faltam: ${missing.join(', ')}`);
+  return { ok: true, label: 'skills', detail: `ok — formato ${active.format} (${active.scope === 'global' ? 'global' : 'projeto'})` };
+}
+
+function writeAntigravityPlugin(pluginDir, bridgeBin, ruleText) {
   ensureDir(path.join(pluginDir, 'rules'));
-  ensureDir(path.join(pluginDir, 'skills', 'bridge-collab'));
 
   writeJsonPretty(path.join(pluginDir, 'plugin.json'), {
     name: PLUGIN_NAME,
@@ -255,7 +315,6 @@ function writeAntigravityPlugin(pluginDir, bridgeBin, ruleText, skillText) {
 
   writeJsonPretty(path.join(pluginDir, 'hooks.json'), buildAntigravityHooksJson(bridgeBin));
   fs.writeFileSync(path.join(pluginDir, 'rules', 'AGENTS.md'), ruleText, 'utf8');
-  fs.writeFileSync(path.join(pluginDir, 'skills', 'bridge-collab', 'SKILL.md'), skillText, 'utf8');
 }
 
 function upsertMarkedBlock(filePath, content, { begin = CLAUDE_MD_BEGIN, end = CLAUDE_MD_END, backup = false } = {}) {
@@ -413,31 +472,32 @@ function codexChecks({ configToml, hooksJson, agentsMd }) {
 /**
  * Install Nexus Bridge into a specific repository (non-destructive merge).
  */
-export function installRepo(repoPath, { dryRun = false, bridgeBin = BRIDGE_BIN } = {}) {
+export function installRepo(repoPath, { dryRun = false, bridgeBin = BRIDGE_BIN, skills = null, homeDir = os.homedir() } = {}) {
   const repo = resolveRepoInfo(repoPath || process.cwd());
-  const ruleText = loadTemplate('protocol-rule.md');
-  const skillText = loadTemplate('bridge-skill.md');
+  const active = resolveRepoSkillFormat({ skills, repoRootNative: repo.repoRootNative, homeDir }); // recusa antes de escrever
+  const ruleText = buildRuleText(active.format);
+  const skillDirs = repoSkillDirs(repo.repoRootNative);
 
   const actions = [
     path.join(repo.repoRootNative, '.agents', 'plugins', PLUGIN_NAME),
     path.join(repo.repoRootNative, '.mcp.json'),
     path.join(repo.repoRootNative, '.claude', 'settings.json'),
-    path.join(repo.repoRootNative, '.claude', 'skills', 'bridge-collab', 'SKILL.md'),
     path.join(repo.repoRootNative, 'CLAUDE.md'),
+    ...skillDirs,
   ];
   const codex = codexRepoPaths(repo.repoRootNative);
   actions.push(codex.configToml, codex.hooksJson, codex.agentsMd);
 
   if (dryRun) {
-    return { dryRun: true, scope: 'repo', repoRoot: repo.repoRoot, repoKey: repo.repoKey, targets: actions };
+    return { dryRun: true, scope: 'repo', repoRoot: repo.repoRoot, repoKey: repo.repoKey, skills: active, targets: actions };
   }
 
-  writeAntigravityPlugin(actions[0], bridgeBin, ruleText, skillText);
+  writeAntigravityPlugin(actions[0], bridgeBin, ruleText);
+  removeNexusSkills(path.join(actions[0], 'skills')); // versões anteriores guardavam a skill no plugin
+  replaceSkills(skillDirs, active.scope === 'global' ? [] : buildSkills({ format: active.format, bridgeBin }));
   mergeMcpJson(actions[1], bridgeBin);
   mergeClaudeSettings(actions[2], bridgeBin);
-  ensureDir(path.dirname(actions[3]));
-  fs.writeFileSync(actions[3], skillText, 'utf8');
-  upsertMarkedBlock(actions[4], ruleText);
+  upsertMarkedBlock(actions[3], ruleText);
   installCodex(codex, bridgeBin, ruleText);
   const excluded = ensureGitExclude(repo.repoRootNative);
 
@@ -445,6 +505,7 @@ export function installRepo(repoPath, { dryRun = false, bridgeBin = BRIDGE_BIN }
     scope: 'repo',
     repoRoot: repo.repoRoot,
     repoKey: repo.repoKey,
+    skills: active,
     targets: actions,
     gitExcluded: excluded,
   };
@@ -454,31 +515,32 @@ export function installRepo(repoPath, { dryRun = false, bridgeBin = BRIDGE_BIN }
  * Install Nexus Bridge globally into `<home>/.gemini` and `<home>/.claude`.
  * Always creates `.bak` backups before touching existing user config files.
  */
-export function installGlobal({ homeDir = os.homedir(), dryRun = false, bridgeBin = BRIDGE_BIN } = {}) {
-  const ruleText = loadTemplate('protocol-rule.md');
-  const skillText = loadTemplate('bridge-skill.md');
+export function installGlobal({ homeDir = os.homedir(), dryRun = false, bridgeBin = BRIDGE_BIN, skills = null } = {}) {
+  if (skills) assertSkillFormat(skills);
+  const format = skills || detectSkillFormat({ homeDir })?.format || 'padrao';
+  const active = { format, scope: 'global' };
+  const ruleText = buildRuleText(format);
+  const skillDirs = globalSkillDirs(homeDir);
 
   const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_NAME);
   const claudeJson = path.join(homeDir, '.claude.json');
   const claudeSettings = path.join(homeDir, '.claude', 'settings.json');
-  const claudeSkill = path.join(homeDir, '.claude', 'skills', 'bridge-collab', 'SKILL.md');
   const claudeMd = path.join(homeDir, '.claude', 'CLAUDE.md');
   const codex = codexGlobalPaths(homeDir);
-  const targets = [pluginDir, claudeJson, claudeSettings, claudeSkill, claudeMd, codex.configToml, codex.hooksJson, codex.agentsMd];
+  const targets = [pluginDir, claudeJson, claudeSettings, claudeMd, ...skillDirs, codex.configToml, codex.hooksJson, codex.agentsMd];
 
   if (dryRun) {
-    return { dryRun: true, scope: 'global', homeDir, targets };
+    return { dryRun: true, scope: 'global', homeDir, skills: active, targets };
   }
 
-  writeAntigravityPlugin(pluginDir, bridgeBin, ruleText, skillText);
+  writeAntigravityPlugin(pluginDir, bridgeBin, ruleText);
+  replaceSkills(skillDirs, buildSkills({ format, bridgeBin }));
   mergeMcpJson(claudeJson, bridgeBin, { backup: true });
   mergeClaudeSettings(claudeSettings, bridgeBin, { backup: true });
-  ensureDir(path.dirname(claudeSkill));
-  fs.writeFileSync(claudeSkill, skillText, 'utf8');
   upsertMarkedBlock(claudeMd, ruleText);
   installCodex(codex, bridgeBin, ruleText, { backup: true });
 
-  return { scope: 'global', homeDir, targets };
+  return { scope: 'global', homeDir, skills: active, targets };
 }
 
 /**
@@ -499,10 +561,7 @@ export function uninstallRepo(repoPath) {
     }
   }
   stripClaudeHooks(path.join(repo.repoRootNative, '.claude', 'settings.json'));
-  const skillDir = path.join(repo.repoRootNative, '.claude', 'skills', 'bridge-collab');
-  if (fs.existsSync(skillDir)) {
-    fs.rmSync(skillDir, { recursive: true, force: true });
-  }
+  repoSkillDirs(repo.repoRootNative).forEach(removeNexusSkills);
   removeMarkedBlock(path.join(repo.repoRootNative, 'CLAUDE.md'));
   uninstallCodex(codexRepoPaths(repo.repoRootNative));
   return { scope: 'repo', repoRoot: repo.repoRoot, removed: true };
@@ -522,10 +581,7 @@ export function uninstallGlobal({ homeDir = os.homedir() } = {}) {
     }
   }
   stripClaudeHooks(path.join(homeDir, '.claude', 'settings.json'));
-  const skillDir = path.join(homeDir, '.claude', 'skills', 'bridge-collab');
-  if (fs.existsSync(skillDir)) {
-    fs.rmSync(skillDir, { recursive: true, force: true });
-  }
+  globalSkillDirs(homeDir).forEach(removeNexusSkills);
   removeMarkedBlock(path.join(homeDir, '.claude', 'CLAUDE.md'));
   uninstallCodex(codexGlobalPaths(homeDir));
   return { scope: 'global', homeDir, removed: true };
@@ -563,6 +619,7 @@ export function runDoctor({ repoPath = null, homeDir = os.homedir(), checkGlobal
     checkJson('agy_global_hooks', path.join(pluginDir, 'hooks.json'), (p) => Boolean(p[PLUGIN_NAME]?.PreInvocation));
     checkJson('claude_global_mcp', path.join(homeDir, '.claude.json'), (p) => Boolean(p.mcpServers?.[PLUGIN_NAME]));
     checkJson('claude_global_hooks', path.join(homeDir, '.claude', 'settings.json'), (p) => Boolean(p.hooks?.PostToolUse));
+    checks.push(skillsCheck({ homeDir }));
     checks.push(...codexChecks(codexGlobalPaths(homeDir)));
   } else {
     const repo = resolveRepoInfo(repoPath || process.cwd());
@@ -575,6 +632,7 @@ export function runDoctor({ repoPath = null, homeDir = os.homedir(), checkGlobal
     const claudeMd = path.join(repo.repoRootNative, 'CLAUDE.md');
     const hasMd = fs.existsSync(claudeMd) && fs.readFileSync(claudeMd, 'utf8').includes(CLAUDE_MD_BEGIN);
     checks.push({ ok: hasMd, label: 'claude_md_protocol', detail: hasMd ? 'ok' : `missing bridge block in ${claudeMd}` });
+    checks.push(skillsCheck({ repoRootNative: repo.repoRootNative, homeDir }));
     checks.push(...codexChecks(codexRepoPaths(repo.repoRootNative)));
   }
 

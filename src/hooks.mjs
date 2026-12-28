@@ -10,7 +10,7 @@ import {
   writeJsonAtomic,
 } from './paths.mjs';
 import { hasWakeSignal, takeWake, waitForWake } from './listen.mjs';
-import { readState, writeState } from './presence.mjs';
+import { formatCoordination, presenceOf, readState, writeState } from './presence.mjs';
 import { deriveSessionId, formatInboxBlock } from './protocol.mjs';
 import { BridgeStore, formatPeerShort } from './store.mjs';
 
@@ -247,7 +247,7 @@ function handleAntigravityHook(event, payload, dbPath) {
         const peers = store.listSessions(repo.repoKey).filter((s) => s.id !== self.id);
         steps.push({
           systemMessage: {
-            systemMessage: buildSessionBanner(self, repo, peers),
+            systemMessage: buildSessionBanner(self, repo, peers, store.getUserSettings()),
           },
         });
       }
@@ -283,7 +283,7 @@ function handleAntigravityHook(event, payload, dbPath) {
       const steps = [
         {
           systemMessage: {
-            systemMessage: buildSessionBanner(self, repo, peers),
+            systemMessage: buildSessionBanner(self, repo, peers, store.getUserSettings()),
           },
         },
       ];
@@ -421,7 +421,7 @@ function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallbac
         });
         writeSeenMarker(seenPath, sessionId, nativeId);
         const peers = store.listSessions(repo.repoKey).filter((s) => s.id !== self.id);
-        parts.push(buildSessionBanner(self, repo, peers));
+        parts.push(buildSessionBanner(self, repo, peers, store.getUserSettings()));
       }
       if (hasWake) {
         const msgs = store.consumePendingMessages(sessionId, { repoRoot: repo.repoRoot });
@@ -450,10 +450,10 @@ function isAutomaticPrompt(prompt) {
   return text.includes('<BRIDGE_INBOX') || /^\s*<(system-reminder|task-notification)\b/.test(text);
 }
 
-function buildSessionBanner(self, repo, peers) {
-  const peerList = peers.length > 0 ? peers.map(formatPeerShort).join(', ') : 'none yet';
+function buildSessionBanner(self, repo, peers, settings) {
+  const peerList = peers.length > 0 ? peers.map((s) => `${formatPeerShort(s)} (${presenceOf(repo.repoRoot, s.id)})`).join(', ') : 'none yet';
   const team = self.team_name || repo.repoKey;
-  return `[NEXUS BRIDGE] session_id="${self.id}" team="${team}" repo="${repo.repoKey}" peers=[${peerList}]. Pass session_id="${self.id}" in bridge_* calls; reserve GPU/RAM/heavy CPU/Net via bridge_resource before use.`;
+  return `[NEXUS BRIDGE] session_id="${self.id}" team="${team}" repo="${repo.repoKey}" peers=[${peerList}] ${formatCoordination(settings, { repoRoot: repo.repoRoot })}. Pass session_id="${self.id}" in bridge_* calls; reserve GPU/RAM/heavy CPU/Net via bridge_resource before use.`;
 }
 
 function writeSeenMarker(seenPath, sessionId, nativeId) {

@@ -1,0 +1,44 @@
+{
+  "nexus-coordenar": {
+    "finalidade": "decidir se vale chamar outra IA, com que autonomia e como passar a tarefa",
+    "descricao": "Use quando uma tarefa tiver partes independentes, risco de erro caro, várias hipóteses ou fontes, ou material grande demais para uma sessão, e antes de mandar mensagem, pergunta ou tarefa a outra IA (Claude Code, Codex, Antigravity).",
+    "descricao_independentes": "Use quando nenhuma outra skill `nexus-*` servir e a tarefa tiver partes independentes, risco de erro caro ou material grande demais, ou antes de mandar mensagem ou tarefa a outra IA (Claude Code, Codex, Antigravity).",
+    "descricao_roteiro": "Use quando uma tarefa tiver partes independentes, risco de erro caro, várias hipóteses ou fontes, ou material grande demais, antes de chamar outra IA, e quando chegar um roteiro pronto de `nexus-roteirizar`."
+  },
+  "nexus-roteirizar": {
+    "finalidade": "escrever o roteiro de um trabalho para várias IAs, quando você for a roteirista",
+    "descricao": "Use quando outra sessão ou o usuário pedir um roteiro de trabalho entre IAs, ou quando esta IA for a roteirista escolhida e a tarefa precisar ser dividida."
+  },
+  "nexus-desenvolver": {
+    "finalidade": "criar funcionalidades, telas, APIs ou sistemas",
+    "descricao": "Use quando for criar ou ampliar software: funcionalidade nova, tela, API, integração, script ou protótipo, sobretudo se tocar mais de uma pasta ou camada."
+  },
+  "nexus-depurar": {
+    "finalidade": "achar a causa de erro, falha intermitente ou lentidão",
+    "descricao": "Use quando algo estiver quebrado, falhando às vezes, lento, travando ou diferente do esperado, e a causa ainda não for conhecida."
+  },
+  "nexus-refatorar": {
+    "finalidade": "melhorar código sem mudar o que ele faz",
+    "descricao": "Use quando for limpar, dividir, renomear, simplificar ou modernizar código que já funciona, sem mudar o comportamento."
+  },
+  "nexus-revisar": {
+    "finalidade": "conferir código, texto, plano ou decisão já pronto",
+    "descricao": "Use quando algo pronto precisar ser conferido antes de entregar, mesclar ou publicar: código, plano, texto, configuração ou decisão, ou quando outra IA pedir uma revisão."
+  },
+  "nexus-pesquisar": {
+    "finalidade": "responder com fontes: artigos, documentação, comparações",
+    "descricao": "Use quando a resposta depender de fontes: artigos científicos, documentação, dados públicos, comparação de alternativas ou checagem de uma afirmação."
+  },
+  "nexus-seguranca": {
+    "finalidade": "procurar e confirmar vulnerabilidades com autorização",
+    "descricao": "Use quando o assunto for segurança: procurar vulnerabilidade, avaliar autenticação, segredos ou dependências, testar invasão ou responder a um incidente."
+  },
+  "nexus-experimentos": {
+    "finalidade": "treinar modelos, comparar configurações e medir desempenho",
+    "descricao": "Use quando for treinar ou avaliar modelos, comparar configurações, medir desempenho ou rodar qualquer carga longa de GPU, RAM ou CPU."
+  },
+  "nexus-conteudo": {
+    "finalidade": "produzir ou avaliar vídeo, áudio, texto, imagem ou jogo",
+    "descricao": "Use quando for criar, editar ou avaliar vídeo, áudio, imagem, texto criativo, apresentação ou jogo, em que alguém precisa assistir, ouvir, ler ou jogar."
+  }
+}

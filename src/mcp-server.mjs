@@ -8,6 +8,7 @@ import {
   PRIORITIES,
 } from './protocol.mjs';
 import { formatPeerShort, GLOBAL_REPO_KEY } from './store.mjs';
+import { formatCoordination, presenceOf } from './presence.mjs';
 import { formatLocalShort, formatResourcesShort, parseReservationResources } from './resources.mjs';
 import { BridgeClient } from './client.mjs';
 
@@ -224,6 +225,7 @@ export function createMcpHandler({
   defaultSessionId = null,
   defaultRepoPath = null,
   onSessionBound = null,
+  homeDir = undefined,
 }) {
   let boundSessionId = defaultSessionId || (
     engine === 'antigravity' && process.env.ANTIGRAVITY_CONVERSATION_ID
@@ -310,12 +312,15 @@ export function createMcpHandler({
         const snap = await client.call('snapshot', { repoKey: repo.repoKey, sessionId: session.id });
         const self = pairResult ? pairResult.self : snap.self;
         const peers = (snap.sessions || []).filter((s) => s.id !== session.id);
+        const settings = await client.call('settings_get', {});
+        const peerText = (s) => `${formatPeerShort(s)} (${presenceOf(repo.repoRoot, s.id)})`;
 
         const lines = [
           `SELF: ${formatPeerShort(self)} team=${self.team_name || '-'} repo=${repo.repoKey} (${repo.repoRoot})`,
           `PAIRED: ${self.paired_with || 'none (auto-pairs if 1 opposite peer active)'}`,
           `UNREAD: ${snap.unread_count}`,
-          `PEERS (${peers.length}): ${peers.length ? peers.map(formatPeerShort).join(' | ') : 'none'}`,
+          `PEERS (${peers.length}): ${peers.length ? peers.map(peerText).join(' | ') : 'none'}`,
+          `COORDENAÇÃO: ${formatCoordination(settings, { repoRoot: repo.repoRoot, homeDir })}`,
           `LOCKS (${snap.locks.length}): ${snap.locks.length ? snap.locks.map((l) => `${l.pattern}@${l.session_id}`).join(', ') : 'none'}`,
           `TASKS (${snap.tasks.length}): ${snap.tasks.slice(0, 6).map((t) => `#${t.id}[${t.status}] ${t.title}`).join(' | ') || 'none'}`,
           `STATS: msgs=${snap.stats.total_messages} offloaded=${snap.stats.offloaded_artifacts} saved_tokens~=${snap.stats.tokens_saved_est} (${snap.stats.compression_pct}%)`,

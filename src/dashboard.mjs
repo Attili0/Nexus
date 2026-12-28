@@ -149,7 +149,7 @@ export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {
       </div>
       <div>
         <section class="card">
-          <h2>Configurar notificações</h2>
+          <h2>Configurações</h2>
           <div class="card-body">
             <form id="notifSettingsForm" style="display:flex; flex-direction:column; gap:10px;">
               <div><strong>Disponibilidade para as IAs</strong>
@@ -165,6 +165,27 @@ export function renderDashboardHtml({ defaultPort = 7899, uiCsrfToken = '' } = {
                 <div class="rule-row muted" style="font-size:10px;"><span>on</span><span>tipos</span><span>prioridade mín.</span><span>times</span><span>aviso</span><span></span></div>
                 <div id="rulesList"></div>
                 <button type="button" id="addRuleBtn">+ regra</button>
+              </div>
+              <div><strong>Coordenação entre IAs</strong>
+                <div class="row-flex" style="margin-top:4px;">autonomia
+                  <select id="setAutonomy">
+                    <option value="por_tamanho">Por tamanho: pede ok para trabalho grande</option>
+                    <option value="livre">Livre: faz e avisa</option>
+                    <option value="sempre_perguntar">Sempre perguntar</option>
+                  </select></div>
+                <div class="row-flex" style="margin-top:6px;">quem escreve o roteiro
+                  <select id="setScriptAuthor">
+                    <option value="perguntar">Perguntar a cada vez</option>
+                    <option value="claude">Claude Code</option>
+                    <option value="codex">Codex</option>
+                    <option value="antigravity">Antigravity</option>
+                  </select>
+                  <span class="muted" style="font-size:11px;">só no formato roteiro</span></div>
+                <div class="row-flex" style="margin-top:6px;">acordar com mensagens
+                  <label><input type="checkbox" id="setListenClaude"> Claude Code</label>
+                  <label><input type="checkbox" id="setListenCodex"> Codex</label>
+                  <label><input type="checkbox" id="setListenAntigravity"> Antigravity</label></div>
+                <div class="row-flex" style="margin-top:6px;">parar após <input type="number" id="setWakeLimit" min="1" max="100" style="width:70px;"> despertares seguidos sem você falar com a sessão</div>
               </div>
               <button type="submit" class="primary">Salvar configurações</button>
             </form>
@@ -814,6 +835,12 @@ async function loadSettings() {
   document.getElementById('setQuietOn').checked = Boolean(st.quiet_hours.enabled);
   document.getElementById('setQuietFrom').value = st.quiet_hours.from;
   document.getElementById('setQuietTo').value = st.quiet_hours.to;
+  document.getElementById('setAutonomy').value = st.autonomy;
+  document.getElementById('setScriptAuthor').value = st.script_author;
+  document.getElementById('setListenClaude').checked = st.listen.claude;
+  document.getElementById('setListenCodex').checked = st.listen.codex;
+  document.getElementById('setListenAntigravity').checked = st.listen.antigravity;
+  document.getElementById('setWakeLimit').value = st.wake_limit;
   document.getElementById('rulesList').innerHTML = (st.notification_rules || []).map(ruleRow).join('');
 }
 document.getElementById('addRuleBtn').onclick = () => {
@@ -841,6 +868,14 @@ document.getElementById('notifSettingsForm').onsubmit = async (e) => {
       min_lead_min: Number(document.getElementById('setMinLead').value) || 0,
       quiet_hours: { enabled: document.getElementById('setQuietOn').checked, from: document.getElementById('setQuietFrom').value, to: document.getElementById('setQuietTo').value },
       notification_rules: rules,
+      autonomy: document.getElementById('setAutonomy').value,
+      script_author: document.getElementById('setScriptAuthor').value,
+      listen: {
+        claude: document.getElementById('setListenClaude').checked,
+        codex: document.getElementById('setListenCodex').checked,
+        antigravity: document.getElementById('setListenAntigravity').checked,
+      },
+      wake_limit: Number(document.getElementById('setWakeLimit').value) || 10,
     }),
   }).then(r => r.json());
   if (res.ok) showToast('Configurações salvas.');

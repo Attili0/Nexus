@@ -217,7 +217,7 @@ test('CLI lista e responde notificações', () => {
 
 test('painel contém a central de notificações e o aviso pelo navegador', () => {
   const html = renderDashboardHtml({ defaultPort: 7899, uiCsrfToken: 'abc' });
-  for (const id of ['notifBell', 'notifCount', 'notifEnableBtn', 'tabNotif', 'viewNotif', 'notifPending', 'notifHistory', 'notifSettingsForm']) {
+  for (const id of ['notifBell', 'notifCount', 'notifEnableBtn', 'tabNotif', 'viewNotif', 'notifPending', 'notifHistory', 'notifSettingsForm', 'setAutonomy', 'setScriptAuthor', 'setListenClaude', 'setListenCodex', 'setListenAntigravity', 'setWakeLimit']) {
     assert.ok(html.includes(`id="${id}"`), id);
   }
   assert.ok(html.includes('/api/ui/notifications/respond'));

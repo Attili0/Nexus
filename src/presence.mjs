@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import { getStateFilePath, writeJsonAtomic } from './paths.mjs';
+import { detectSkillFormat } from './skills.mjs';
 
 export const ACTIVE_TTL_MS = 600000; // sem atividade por 10 min, deixa de contar como ativa
 export const LISTEN_TTL_MS = 45000; // a escuta renova a cada 10 s
@@ -35,4 +37,10 @@ export function presenceOf(repoRoot, sessionId, nowMs = Date.now()) {
   if (s.state === 'active' && age <= ACTIVE_TTL_MS) return 'ativa';
   if (s.state === 'listening' && age <= LISTEN_TTL_MS) return 'escutando';
   return 'fora';
+}
+
+/** Valores que as skills de coordenação consultam, em uma linha. */
+export function formatCoordination(settings, { repoRoot, homeDir = os.homedir() }) {
+  const format = detectSkillFormat({ repoRoot, homeDir })?.format || 'nenhum';
+  return `autonomia=${settings.autonomy} roteirista=${settings.script_author} formato=${format}`;
 }
