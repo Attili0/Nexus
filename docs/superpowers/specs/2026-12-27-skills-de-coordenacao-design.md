@@ -22,10 +22,13 @@ Nexus em direção a um *harness*.
 - Descoberta sem pedido explícito nas três ferramentas. [usuário]
 - Autonomia configurável: "por tamanho" (padrão), "livre", "sempre perguntar". [usuário]
 - Três formatos: "central e por caso" (padrão), "independentes" e "roteiro". [usuário]
+- Uma sessão chama a outra por mensagem e ela acorda sozinha; o usuário nunca precisa cutucar
+  uma janela. [usuário]
 - Cada skill testada com agentes, sem e com ela, antes de ser entregue (`writing-skills`). [usuário]
 
 **Não-objetivos**
-- Abrir ou acordar sessões de IA. O Nexus continua conversando só com sessões abertas.
+- Abrir sessões de IA. O Nexus acorda sessões paradas (seção 8.1), mas não abre as fechadas.
+- Executar agentes em modelos locais: etapa seguinte (seção 12).
 - Bloquear tecnicamente uma IA que desobedeça ao nível de autonomia; o nível é orientação.
 - Medir o gasto real de tokens de cada ferramenta (o Nexus só enxerga as próprias mensagens).
 - Ferramenta MCP nova para entregar roteiros: as atuais bastam.
@@ -33,6 +36,8 @@ Nexus em direção a um *harness*.
 **Anti-objetivos** (falhas mesmo se "funcionar")
 - Colaborar por colaborar: chamar outra IA quando uma sozinha faria melhor ou mais barato.
 - Gastar a cota de outra IA em trabalho grande sem o "ok", fora do nível "livre".
+- Pedir ao usuário que leve recado de uma sessão a outra.
+- IAs se acordando em círculo e gastando cota sem o usuário perceber.
 - Duas IAs fazendo o mesmo trabalho, ou nenhuma, por falha na passagem de bastão.
 - Encher o contexto de toda sessão com texto de skill que não será usado.
 - Usar `nexus-seguranca` contra alvo sem autorização.
@@ -40,7 +45,8 @@ Nexus em direção a um *harness*.
 ## 3. Restrições
 
 - Node ≥ 22.5, zero dependências, sem build. Windows principal; Linux continua funcionando.
-- Nenhum processo novo para notificar. Hooks rápidos e que falham abertos.
+- O Nexus não abre processos para notificar. A escuta (seção 8.1) é um hook aberto pela própria
+  ferramenta de IA. Os demais hooks continuam rápidos, e todos falham abertos.
 - O Codex limita a lista inicial de skills a 2% do contexto (ou 8.000 caracteres). Cada
   descrição terá no máximo 300 caracteres, com os gatilhos no começo.
 - `SKILL.md` curto: até 500 palavras nas skills de caso e 900 na central. [proposta]
@@ -77,18 +83,13 @@ nível de autonomia e o formato. Chama outra IA só se houver uma sessão ao alc
 Trabalha sozinha se a tarefa for sequencial, se explicar custar mais que fazer, se todos
 precisarem dos mesmos arquivos ou se ninguém estiver ao alcance.
 
-*Ao alcance* [proposta]: mensagens só chegam a uma sessão que está trabalhando ou escutando
-(`bridge watch`). `bridge_status` passa a dizer o estado de cada sessão:
+*Ao alcance:* sessão aberta que está trabalhando ou escutando. `bridge_status` mostra o estado:
 
 | Estado | Significa | O que a IA faz |
 |---|---|---|
-| ativa | Trabalhou há menos de 5 minutos | Pode chamar |
-| escutando | Espera mensagens agora | Pode chamar |
-| parada | Vista nas últimas 4 horas, sem atividade recente (pode até estar fechada) | Se a ajuda valer muito, pede ao usuário, uma vez: "escreva *continue* na janela do Codex". Senão, segue sozinha |
-
-Quem participa de uma colaboração fica escutando até ela terminar, para o usuário não precisar
-cutucar ninguém no meio do caminho. Fora dela, ninguém fica escutando: seria um processo
-permanente por janela, e cada fim de espera acordaria a IA e gastaria tokens.
+| ativa | Está trabalhando | Pode chamar; ela lê a mensagem durante o trabalho |
+| escutando | Parada, com a escuta ligada | Pode chamar; a mensagem a acorda |
+| fora | Fechada, ou com a escuta desligada | Não chama. Segue sozinha ou procura outra |
 
 **b) Autonomia.** *Pequeno* = perguntas, consultas ou revisões a **uma** IA, que não edita nada,
 em até **duas** trocas de ida e volta na tarefa toda. *Grande* = todo o resto: delegar produção
@@ -125,7 +126,8 @@ Divergência que sobrar após o limite de rodadas vai para o usuário, com as du
 assumir em 5 minutos, a responsável cancela a tarefa e a faz sozinha. A responsável é sempre a
 IA que recebeu o pedido do usuário.
 
-**e) Espera e encerramento.** Como esperar sem gastar tokens em cada ferramenta; GPU e RAM
+**e) Espera e encerramento.** Quem espera uma resposta faz outra parte do trabalho ou encerra a
+vez: a resposta a acorda. Não fica consultando a caixa de entrada. GPU e RAM
 sempre reservadas, inclusive em testes curtos. No fim, uma só IA responde ao usuário, libera
 locks e reservas e diz em uma linha quem fez o quê.
 
@@ -203,11 +205,38 @@ Formatos gerados:
 
 ## 8. Ajustes necessários no Nexus
 
+### 8.1 Escuta: a mensagem acorda a sessão parada
+
+Hoje a mensagem chega ao Nexus, mas uma sessão parada só a lê quando o usuário escreve nela.
+Passa a haver uma **escuta**: ao terminar a vez, a sessão deixa ligado um processo leve, que
+espera sem gastar tokens. Quando chega uma mensagem, ele a entrega e a sessão volta a trabalhar.
+
+| Ferramenta | Mecanismo | Situação |
+|---|---|---|
+| Claude Code | Hook `Stop` com `asyncRewake`, que acorda a sessão parada | Documentado; a janela fica livre para o usuário |
+| Codex | Hook `Stop` que segura o fim da vez até chegar mensagem e então continua | Continuar a vez é documentado. Hook em segundo plano não acorda o Codex, então a janela pode parecer ocupada durante a espera; falta testar |
+| Antigravity | O mesmo do Codex, com `decision: "continue"` | Idem |
+
+- A **primeira tarefa** da construção é provar isso em cada ferramenta: no Claude Code e no
+  Antigravity com o usuário, nesta máquina; no Codex, quando estiver instalado. Se segurar a vez
+  atrapalhar o usuário a escrever, o mecanismo daquela ferramenta é revisto com ele antes de seguir.
+- A escuta também liga quando a sessão abre, onde a ferramenta permitir. Uma escuta por sessão;
+  ela termina com a sessão. Se o usuário interromper a IA, a escuta não religa até ele escrever.
+- Vem ligada, e pode ser desligada por ferramenta no painel. [proposta]
+
+**Freio contra conversa em círculo** [proposta]
+- Só acordam a sessão as mensagens que pedem ação (tarefa, revisão, pergunta, resposta, bloqueio,
+  decisão do usuário, aviso de recurso). Avisos de situação e confirmações esperam a próxima vez.
+- Depois de **10** despertares seguidos sem o usuário escrever naquela sessão, ela para de acordar,
+  as mensagens ficam guardadas e a central de notificações avisa. O número é ajustável no painel.
+
+### 8.2 Demais ajustes
+
 - **Assumir tarefa:** hoje uma segunda IA pode assumir uma tarefa que já tem dona, sem erro. Passa
   a ser recusado, dizendo quem a tem. `assign_to` **reserva** a tarefa: apelidos viram o id da
   sessão na criação, destinatário inexistente é erro, e só ele pode assumi-la. Sem `assign_to`,
   a primeira que assumir fica com ela. Repetir a chamada sendo a dona não é erro.
-- **Estado das sessões:** `bridge_status` mostra ativa, escutando ou parada, e a última atividade.
+- **Estado das sessões:** `bridge_status` mostra ativa, escutando ou fora, e a última atividade.
 - **Cancelar tarefa:** não existe. `bridge_task` ganha `op: "cancel"`, para quem a criou; avisa
   quem a tiver assumido, e uma tarefa cancelada não pode mais ser assumida nem entregue.
 - **Delegação que não chega:** se o aviso ao destinatário falhar, a resposta de `bridge_task` diz
@@ -221,30 +250,40 @@ Formatos gerados:
 ## 9. Como saber que funciona
 
 - **Testes automáticos:** os três formatos gerados (nomes, limites, sem marcador sobrando),
-  instalação, troca de formato, remoção, diagnóstico, configurações e mudanças nas tarefas.
-- **Testes com agentes:** para cada skill, cenários com a resposta de `bridge_status` simulada,
-  primeiro sem a skill e depois com ela, 3 repetições cada. São cerca de 100 execuções curtas de
-  agente: central 30, casos 48, roteiro 6, escolha 6, amostra dos outros formatos 12. Com as
-  repetições das que falharem, o **teto é 150**; se não bastar, paro e consulto o usuário. Isso
-  gasta a cota do Claude; uso um modelo mais barato onde der. Cada skill de caso tem um
-  cenário só, então variações dentro do caso ficam sem teste. Avalia-se:
+  instalação, troca de formato, remoção, diagnóstico, configurações, mudanças nas tarefas, escuta
+  e freio. Usam sessões simuladas, sem nenhum modelo de IA e sem gastar cota.
+- **Testes com agentes, versão enxuta:** só o que exige julgamento de uma IA, em modelo barato do
+  Claude e com **teto de 30 execuções curtas**. Cenários sem skill vão agrupados (cerca de 4
+  execuções), a escolha pela lista de descrições em 3, cada skill em 1 cenário (10) e a autonomia
+  sob pressa em 3. O resto é reserva para corrigir e repetir. Avalia-se:
   - **escolha:** só pela lista de descrições, a IA escolhe a skill certa, inclusive nenhuma;
   - **decisão:** chama quando há sinal e fica sozinha quando não há;
   - **autonomia:** respeita os três níveis, mesmo sob pressa;
   - **divisão:** a tarefa delegada sai completa e sem sobreposição.
+- **Bateria completa** (várias repetições, os outros dois formatos): fica para a etapa de agentes
+  locais. Até lá, uma falha que só apareça em parte das vezes pode passar despercebida.
 - Se, sem a skill, as IAs já acertarem um caso, a skill dele é reduzida ao que falta e isso é
   relatado ao usuário. Nenhuma sai do conjunto sem ele saber.
-- Formatos `independentes` e `roteiro`: uma amostra de cenários, já que o conteúdo é o mesmo.
 - **Limite:** os testes usam agentes Claude. Codex não está instalado nesta máquina, e o Antigravity
   não pode ser operado daqui; neles, confere-se só o local dos arquivos pela documentação oficial,
   e o usuário faz o teste real.
 
 ## 10. Documentação
 
-README (seção de skills, formatos, autonomia, roteirista), `PROTOCOL.md` (cancelamento e recusa de
-tarefa) e os três guias da raiz são atualizados junto com cada parte.
+README (skills, formatos, autonomia, roteirista, escuta e freio), `PROTOCOL.md` (cancelamento e
+recusa de tarefa, escuta) e os três guias da raiz são atualizados junto com cada parte.
 
 ## 11. Fica a cargo de quem constrói
 
 Organização dos arquivos-fonte e do gerador, nomes internos das configurações, visual dos campos
 novos no painel, redação final das skills (guiada pelos testes) e a escolha dos cenários.
+
+## 12. Etapa seguinte: agentes locais
+
+Pendência registrada pelo usuário, para depois desta fase: tornar o Nexus compatível com IAs
+executadas localmente, provavelmente por uma API local. Serve a dois fins: usar agentes locais de
+verdade e rodar a bateria completa de testes das skills sem gastar cota. Terá desenho próprio.
+
+Ponto de partida conhecido: o Ollama está instalado nesta máquina só com o `phi3:mini`, e a GPU é uma
+RTX 3050 de 4 GB. Esse modelo é pequeno demais para julgar as skills: uma falha dele não diria se o
+problema está na skill ou no modelo. A escolha do modelo faz parte dessa etapa.
