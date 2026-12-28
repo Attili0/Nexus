@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { startDaemon } from '../src/daemon.mjs';
 import { installRepo, runDoctor } from '../src/installer.mjs';
 import { evaluateHook } from '../src/hooks.mjs';
+import { presenceOf } from '../src/presence.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,6 +65,27 @@ class McpPeer {
   }
 }
 
+/** Processo real de escuta, como o hook que cada ferramenta inicia ao terminar a vez. */
+function startListening(engine, payload, env) {
+  const event = engine === 'claude' ? 'Listen' : 'Stop';
+  const proc = spawn(process.execPath, [BRIDGE_BIN, 'hook', '--engine', engine, '--event', event], { env });
+  let stdout = '';
+  let stderr = '';
+  proc.stdout.on('data', (d) => { stdout += d; });
+  proc.stderr.on('data', (d) => { stderr += d; });
+  const done = new Promise((resolve) => proc.on('close', (code) => resolve({ code, stdout, stderr })));
+  proc.stdin.end(JSON.stringify(payload));
+  return { proc, done };
+}
+
+async function waitFor(check, label, timeoutMs = 10000) {
+  const limit = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > limit) throw new Error(`timeout: ${label}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 async function runSimulation() {
   const startedAt = Date.now();
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sim-bridge-home-'));
@@ -100,8 +122,8 @@ async function runSimulation() {
     execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: r });
   }
 
-  installRepo(repoQwen);
-  const doctor = runDoctor({ repoPath: repoQwen });
+  installRepo(repoQwen, { homeDir: tmpHome });
+  const doctor = runDoctor({ repoPath: repoQwen, homeDir: tmpHome });
   assert.equal(doctor.ok, true, JSON.stringify(doctor.checks));
   console.log('[OK] install --repo + doctor passed');
 
@@ -239,6 +261,63 @@ async function runSimulation() {
     const machineJson = await fetch(`http://127.0.0.1:${daemon.info.port}/api/machine`).then((r) => r.json());
     assert.equal(machineJson.teams.length, 3);
     assert.equal(machineJson.hardware.gpus.length, 2);
+
+    // 9. Sessões paradas acordam com mensagens, sem ninguém tocar na janela
+    const chief = spawnPeer('agy-chief', 'antigravity', 'agy-chefe001', repoUi);
+    const worker = spawnPeer('cc-worker', 'claude', 'cc-exec0001', repoUi);
+    const listeners = [];
+    const listen = async (engine, id, payload) => {
+      const l = startListening(engine, payload, env);
+      listeners.push(l);
+      await waitFor(() => presenceOf(repoUi, id) === 'escutando', `${id} escutando`);
+      return l;
+    };
+    const listenWorker = () => listen('claude', 'cc-exec0001', { session_id: 'exec0001', cwd: repoUi });
+    const listenChief = () => listen('antigravity', 'agy-chefe001', { conversationId: 'chefe001', workspacePaths: [repoUi], fullyIdle: true });
+    try {
+      for (const p of [chief, worker]) await p.rpc('initialize', { protocolVersion: '2025-03-26' });
+      await worker.tool('bridge_status', {});
+      await chief.tool('bridge_status', {});
+
+      const w1 = await listenWorker();
+      assert.match(await chief.tool('bridge_status', {}), /cc-exec0001\(claude[^)]*\) \(escutando\)/);
+      const created = await chief.tool('bridge_task', { op: 'create', assign_to: 'cc-exec0001', title: 'Rodapé', spec: 'Objetivo: rodapé. Pronto quando: teste passa.' });
+      const taskId = /#?(t_\w+)/.exec(created)[1];
+      const woken = await w1.done;
+      assert.equal(woken.code, 2, 'código 2 acorda o Claude Code');
+      assert.ok(woken.stderr.includes(taskId));
+
+      const c1 = await listenChief();
+      await worker.tool('bridge_task', { op: 'claim', task_id: taskId });
+      await worker.tool('bridge_task', { op: 'submit', task_id: taskId, notes: 'feito' });
+      const back = JSON.parse((await c1.done).stdout);
+      assert.equal(back.decision, 'continue');
+      assert.ok(back.reason.includes(taskId) && back.reason.includes('REVIEW_REQ'));
+      console.log('[OK] Idle sessions woke by message: task delegated, submitted and returned for review');
+
+      // Freio: um despertar já foi usado; com limite 2, o segundo passa e o terceiro não
+      await fetch(`http://127.0.0.1:${daemon.info.port}/api/ui/notification-settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-ui-csrf': daemon.uiCsrfToken },
+        body: JSON.stringify({ wake_limit: 2 }),
+      });
+      const ask = () => chief.tool('bridge_send', { to: 'cc-exec0001', type: 'QUESTION', summary: 'E agora?' });
+      const w2 = await listenWorker();
+      await ask();
+      assert.equal((await w2.done).code, 2);
+      const w3 = await listenWorker();
+      await ask();
+      const stopped = await w3.done;
+      assert.equal(stopped.code, 0, 'freio: não acorda');
+      assert.equal(stopped.stderr, '');
+      const alerts = await fetch(`http://127.0.0.1:${daemon.info.port}/api/notifications?status=pending`).then((r) => r.text());
+      assert.ok(alerts.includes('parou de acordar'));
+      console.log('[OK] Wake brake stopped the loop and alerted the user');
+    } finally {
+      for (const l of listeners) l.proc.kill();
+      chief.close();
+      worker.close();
+    }
 
     console.log('\n=== Telemetry Summary ===');
     console.log(`Total Duration       : ${Date.now() - startedAt} ms`);

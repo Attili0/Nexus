@@ -94,7 +94,7 @@ Quando uma sessão termina a vez, um hook continua esperando por mensagens. Cheg
 - **Configuração**: no painel, em Notificações → Configurações → Coordenação entre IAs, você desliga a escuta por ferramenta e muda o limite.
 - **Sem janela** (`codex exec`, `agy -p`, scripts): defina `AGY_CLAUDE_BRIDGE_NO_LISTEN=1`; sem isso, o comando não termina enquanto escuta.
 
-Limites conhecidos: o Antigravity não escuta enquanto houver um processo em segundo plano aberto na conversa (por exemplo, um servidor de desenvolvimento). Detectar que você escreveu no Antigravity depende de uma pasta interna não documentada; se ela mudar em uma atualização, use o botão de parar antes de escrever, ou desligue a escuta dele.
+Verificado em janelas reais: Antigravity. O Codex ainda não foi testado em uma janela real; segue a documentação oficial dele. O Antigravity não escuta enquanto houver um processo em segundo plano aberto na conversa (por exemplo, um servidor de desenvolvimento). Detectar que você escreveu no Antigravity depende de uma pasta interna não documentada; se ela mudar em uma atualização, use o botão de parar antes de escrever, ou desligue a escuta dele.
 
 ### Skills de coordenação
 
