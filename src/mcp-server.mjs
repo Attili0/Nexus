@@ -236,8 +236,7 @@ export function createMcpHandler({
   );
 
   async function resolveSession(args = {}) {
-    const repoPath = args.repo_path || defaultRepoPath || process.cwd();
-    const repo = resolveRepoInfo(repoPath);
+    let repo = resolveRepoInfo(args.repo_path || defaultRepoPath || process.cwd());
 
     let sessionId = args.session_id || boundSessionId;
     if (!sessionId && engine === 'codex') {
@@ -252,6 +251,13 @@ export function createMcpHandler({
     if (!sessionId) {
       const latest = await client.call('get_latest_session', { repoKey: repo.repoKey, engine });
       sessionId = latest?.id || deriveSessionId(engine, null);
+    }
+
+    // A pasta deste processo não é confiável: no Antigravity global é a do plugin. Sem repo_path,
+    // vale a pasta já registrada para a sessão (os hooks a informam), senão ela sai do time.
+    if (!args.repo_path) {
+      const known = await client.call('get_session', { sessionId });
+      if (known?.repo_root) repo = resolveRepoInfo(known.repo_root);
     }
 
     const session = await client.call('register_session', {

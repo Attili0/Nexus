@@ -170,7 +170,7 @@ Estado em disco: global em `~/.agy-claude-bridge/` (`bridge.db`, `daemon.json`);
 
 Secundário, mas quando acontecer:
 
-- `npm test` (116 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
+- `npm test` (117 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
 - **Zero dependências:** só módulos nativos do Node. Módulos ES (`.mjs`), sem build, sem lint.
 - Mapa rápido: `bin/bridge.mjs` (CLI), `src/store.mjs` (SQLite, roteamento, reservas), `src/daemon.mjs` (HTTP, RPC, SSE, painel), `src/mcp-server.mjs` (ferramentas MCP), `src/hooks.mjs` (hooks das três ferramentas), `src/user-center.mjs` (fluxo IA → usuário), `src/resources.mjs` (agenda), `src/hardware.mjs` (telemetria), `src/listen.mjs` (escuta), `src/presence.mjs` (estado das sessões), `src/skills.mjs` (monta as skills), `src/protocol.mjs` (tipos e formato das mensagens), `src/client.mjs` (RPC com queda para SQLite), `src/notifier.mjs` (avisos do navegador), `src/paths.mjs`, `src/installer.mjs`, `src/dashboard.mjs`, `templates/` (regra e skills instaladas nos projetos).
 - **Skills** (`templates/skills/`): fonte única dos três formatos; não edite as cópias instaladas. Mudou o texto? Rode de novo o cenário correspondente de `tests/skills/cenarios.md` e registre em `resultados.md`.

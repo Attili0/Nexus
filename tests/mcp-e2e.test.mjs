@@ -7,6 +7,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startDaemon } from '../src/daemon.mjs';
+import { resolveRepoInfo } from '../src/paths.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -168,5 +169,31 @@ test('two real MCP stdio subprocesses exchange sync bridge_ask/reply, claude/cha
     else process.env.AGY_CLAUDE_BRIDGE_HOME = prevHome;
     fs.rmSync(tmpHome, { recursive: true, force: true });
     fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('chamada MCP sem repo_path não tira a sessão do projeto quando o servidor roda na pasta do plugin', async () => {
+  // Antigravity global: o processo MCP começa na pasta do plugin, não na do projeto.
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-mcp-home-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-mcp-proj-'));
+  const pluginDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-mcp-plugin-'));
+  fs.mkdirSync(path.join(project, '.git', 'info'), { recursive: true });
+  const prevHome = process.env.AGY_CLAUDE_BRIDGE_HOME;
+  process.env.AGY_CLAUDE_BRIDGE_HOME = tmpHome;
+  const daemon = await startDaemon({ port: 0, dbPath: path.join(tmpHome, 'bridge.db'), writeInfo: true });
+  // Como o hook faz, com a pasta certa.
+  const registered = daemon.store.registerSession({ sessionId: 'agy-proj01', engine: 'antigravity', repoPath: resolveRepoInfo(project).repoRoot });
+  const proc = spawn(process.execPath, [BRIDGE_BIN, 'mcp', '--engine', 'antigravity'], { cwd: pluginDir, env: { ...process.env } });
+  const client = new StdioMcpClient(proc);
+  try {
+    await client.send('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    const res = await client.send('tools/call', { name: 'bridge_status', arguments: { session_id: 'agy-proj01' } });
+    assert.ok(!res.result.isError, JSON.stringify(res.result));
+    assert.equal(daemon.store.getSession('agy-proj01').repo_key, registered.repo_key);
+  } finally {
+    client.close();
+    await daemon.close();
+    if (prevHome === undefined) delete process.env.AGY_CLAUDE_BRIDGE_HOME;
+    else process.env.AGY_CLAUDE_BRIDGE_HOME = prevHome;
   }
 });

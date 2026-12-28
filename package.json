@@ -1,6 +1,6 @@
 {
   "name": "agy-claude-bridge",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "High-efficiency bidirectional MCP bridge, reactive hook injector, file-lease guard, and collaboration protocol connecting Antigravity, Claude Code and Codex on local repositories, with the user as a reservable resource and a notification center.",
   "type": "module",
   "bin": {

@@ -212,8 +212,8 @@ test('bridge_status mostra presença e valores atuais, e o aviso inicial também
 });
 
 test('CLI: skills lista finalidades e install aceita --skills', () => {
-  const { dir, repo } = installEnv();
-  const run = (...args) => spawnSync(process.execPath, [BRIDGE_BIN, ...args], { encoding: 'utf8', env: { ...process.env, AGY_CLAUDE_BRIDGE_HOME: path.join(dir, 'data') } });
+  const { dir, homeDir, repo } = installEnv();
+  const run = (...args) => spawnSync(process.execPath, [BRIDGE_BIN, ...args], { encoding: 'utf8', env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir, CODEX_HOME: path.join(homeDir, '.codex'), AGY_CLAUDE_BRIDGE_HOME: path.join(dir, 'data') } });
   assert.match(run('skills', '--repo', repo).stdout, /nenhum formato instalado/);
   const bad = run('install', '--repo', repo, '--skills', 'xyz');
   assert.notEqual(bad.status, 0);
