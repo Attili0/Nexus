@@ -295,3 +295,29 @@ export function writeJsonAtomic(filePath, data) {
 export function toCommandPath(filePath) {
   return path.resolve(filePath).replace(/\\/g, '/');
 }
+
+/**
+ * Apaga uma pasta inteira e devolve o que não pôde ser apagado. No Windows, um programa com a pasta
+ * aberta (o Antigravity observa a do plugin) impede removê-la, mas não o que está dentro dela.
+ */
+export function removeTree(dir) {
+  if (!fs.existsSync(dir)) return [];
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    return [];
+  } catch { /* em uso: apaga item por item */ }
+  const left = [];
+  const attempt = (fn, target) => { try { fn(target); } catch (err) { if (err.code !== 'ENOENT') left.push(target); } };
+  const visit = (folder) => {
+    let entries = [];
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { /* rmdir abaixo decide */ }
+    for (const entry of entries) {
+      const target = path.join(folder, entry.name);
+      if (entry.isDirectory()) visit(target);
+      else attempt(fs.unlinkSync, target);
+    }
+    attempt(fs.rmdirSync, folder);
+  };
+  visit(dir);
+  return left;
+}

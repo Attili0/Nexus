@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { outdatedDaemon } from './daemon.mjs';
-import { ensureDir, ensureGitExclude, resolveRepoInfo, toCommandPath, VERSION } from './paths.mjs';
+import { ensureDir, ensureGitExclude, removeTree, resolveRepoInfo, toCommandPath, VERSION } from './paths.mjs';
 import { assertSkillFormat, buildSkills, detectSkillFormat, listSkills, removeNexusSkills, renderCatalog, takenSkillPaths, writeSkills } from './skills.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -555,15 +555,18 @@ export function installGlobal({ homeDir = os.homedir(), dryRun = false, bridgeBi
   return { scope: 'global', homeDir, skills: active, targets };
 }
 
+/** Pastas vazias ainda abertas em outro programa não contam como instalação; arquivos, sim. */
+function removalResult(leftovers) {
+  return { removed: leftovers.every((p) => fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() !== false), leftovers };
+}
+
 /**
  * Uninstall Nexus Bridge from a repository or global home directory.
  */
 export function uninstallRepo(repoPath) {
   const repo = resolveRepoInfo(repoPath || process.cwd());
   const pluginDir = path.join(repo.repoRootNative, '.agents', 'plugins', PLUGIN_NAME);
-  if (fs.existsSync(pluginDir)) {
-    fs.rmSync(pluginDir, { recursive: true, force: true });
-  }
+  const leftovers = removeTree(pluginDir);
   const mcpJson = path.join(repo.repoRootNative, '.mcp.json');
   if (fs.existsSync(mcpJson)) {
     const doc = readJsonSafe(mcpJson, {});
@@ -573,17 +576,14 @@ export function uninstallRepo(repoPath) {
     }
   }
   stripClaudeHooks(path.join(repo.repoRootNative, '.claude', 'settings.json'));
-  repoSkillDirs(repo.repoRootNative).forEach(removeNexusSkills);
+  repoSkillDirs(repo.repoRootNative).forEach((dir) => removeNexusSkills(dir, leftovers));
   removeMarkedBlock(path.join(repo.repoRootNative, 'CLAUDE.md'));
   uninstallCodex(codexRepoPaths(repo.repoRootNative));
-  return { scope: 'repo', repoRoot: repo.repoRoot, removed: true };
+  return { scope: 'repo', repoRoot: repo.repoRoot, ...removalResult(leftovers) };
 }
 
 export function uninstallGlobal({ homeDir = os.homedir() } = {}) {
-  const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_NAME);
-  if (fs.existsSync(pluginDir)) {
-    fs.rmSync(pluginDir, { recursive: true, force: true });
-  }
+  const leftovers = removeTree(path.join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_NAME));
   const claudeJson = path.join(homeDir, '.claude.json');
   if (fs.existsSync(claudeJson)) {
     const doc = readJsonSafe(claudeJson, {});
@@ -593,10 +593,10 @@ export function uninstallGlobal({ homeDir = os.homedir() } = {}) {
     }
   }
   stripClaudeHooks(path.join(homeDir, '.claude', 'settings.json'));
-  globalSkillDirs(homeDir).forEach(removeNexusSkills);
+  globalSkillDirs(homeDir).forEach((dir) => removeNexusSkills(dir, leftovers));
   removeMarkedBlock(path.join(homeDir, '.claude', 'CLAUDE.md'));
   uninstallCodex(codexGlobalPaths(homeDir));
-  return { scope: 'global', homeDir, removed: true };
+  return { scope: 'global', homeDir, ...removalResult(leftovers) };
 }
 
 /**

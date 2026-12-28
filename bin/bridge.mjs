@@ -236,12 +236,16 @@ async function main() {
     }
 
     case 'uninstall': {
-      if (flags.global) {
-        const homeDir = flags.home ? String(flags.home) : os.homedir();
-        console.log(JSON.stringify(uninstallGlobal({ homeDir }), null, 2));
-      } else {
-        console.log(JSON.stringify(uninstallRepo(String(flags.repo || process.cwd())), null, 2));
+      const res = flags.global
+        ? uninstallGlobal({ homeDir: flags.home ? String(flags.home) : os.homedir() })
+        : uninstallRepo(String(flags.repo || process.cwd()));
+      console.log(JSON.stringify(res, null, 2));
+      if (res.leftovers.length > 0) {
+        console.error(res.removed
+          ? 'Nexus removido. Sobraram só pastas vazias, em uso por outro programa (veja "leftovers"); apague-as quando ele for fechado.'
+          : 'Remoção incompleta: há arquivos em uso (veja "leftovers"). Feche o programa que os usa e rode uninstall de novo.');
       }
+      if (!res.removed) process.exitCode = 1;
       break;
     }
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ensureDir, toCommandPath } from './paths.mjs';
+import { ensureDir, removeTree, toCommandPath } from './paths.mjs';
 
 export const DEFAULT_SOURCE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'skills');
 export const SKILL_FORMATS = Object.freeze(['padrao', 'independentes', 'roteiro']);
@@ -112,10 +112,10 @@ export function takenSkillPaths(skillsDir, names) {
     .map((name) => path.join(skillsDir, name));
 }
 
-/** Remove só as skills que o Nexus instalou; as do usuário ficam. Devolve as removidas. */
-export function removeNexusSkills(skillsDir) {
+/** Remove só as skills que o Nexus instalou; as do usuário ficam. Devolve as removidas e soma em `leftovers` o que sobrou. */
+export function removeNexusSkills(skillsDir, leftovers = []) {
   const removed = NEXUS_SKILL_NAMES.filter((name) => isOurs(skillsDir, name));
-  for (const name of removed) fs.rmSync(path.join(skillsDir, name), { recursive: true, force: true });
+  for (const name of removed) leftovers.push(...removeTree(path.join(skillsDir, name)));
   return removed;
 }
 

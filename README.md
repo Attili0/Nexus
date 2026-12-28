@@ -2,7 +2,7 @@
 
 Nexus (`agy-claude-bridge`) é uma ponte via Model Context Protocol (MCP), coordenador multi-time e escalonador global de recursos de hardware para colaboração local entre sessões do **Antigravity**, do **Claude Code** e do **Codex** (ChatGPT) — e entre essas IAs e **você**: elas podem reservar seu tempo para tarefas humanas longas, fazer perguntas e pedidos por uma central de notificações, e você confirma, nega, remarca ou responde. Uma mensagem acorda a sessão parada que a recebe, e um conjunto de **skills** ensina cada IA quando vale chamar outra e como fazer isso, sem você pedir.
 
-Tudo roda na sua máquina, em Node.js (22.5 ou mais novo), sem nenhuma dependência para instalar. Versão atual: **1.2.0**.
+Tudo roda na sua máquina, em Node.js (22.5 ou mais novo), sem nenhuma dependência para instalar. Versão atual: **1.2.1**.
 
 ## Motivação
 
@@ -229,6 +229,8 @@ node "/caminho/para/Nexus/bin/bridge.mjs" uninstall --repo "/caminho/do/projeto"
 node "/caminho/para/Nexus/bin/bridge.mjs" uninstall --global
 ```
 
+Pode ser feita com as ferramentas abertas. Se uma delas estiver usando uma pasta, o resto é removido e o comando lista em `leftovers` o que apagar depois.
+
 ## Referência Rápida
 
 ### Ferramentas MCP (9)
@@ -359,7 +361,7 @@ A especificação completa do protocolo e das regras operacionais está em [PROT
 ## Testes e Verificação
 
 ```bash
-# Suíte unitária e de integração local (113 testes)
+# Suíte unitária e de integração local (116 testes)
 npm test
 
 # Simulação multi-time (3 repositórios Git, processos MCP e de escuta reais, sem IA)

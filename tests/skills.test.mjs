@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { executeBridgeAction } from '../src/daemon.mjs';
 import { evaluateHook } from '../src/hooks.mjs';
@@ -268,4 +268,65 @@ test('skill do usuário com nome igual ao do Nexus: não é substituída nem rem
   assert.equal(fs.existsSync(path.join(repo, '.mcp.json')), false, 'nada é escrito');
   uninstallRepo(repo);
   assert.match(fs.readFileSync(mine, 'utf8'), /minha/);
+});
+
+// Como o Antigravity: um programa com a pasta aberta. No Windows, isso impede apagá-la.
+async function holdDir(dir) {
+  const child = spawn(process.execPath, ['-e', 'console.log(1);setInterval(()=>{},1000)'], { cwd: dir });
+  await new Promise((r) => child.stdout.once('data', r));
+  return () => new Promise((r) => { child.once('exit', r); child.kill(); });
+}
+
+test('uninstall com a pasta do plugin em uso: remove o resto e informa a pasta vazia', { skip: process.platform !== 'win32' }, async () => {
+  const { homeDir, repo, ls } = installEnv();
+  installRepo(repo, { homeDir });
+  const plugin = path.join(repo, '.agents', 'plugins', 'agy-claude-bridge');
+  const release = await holdDir(plugin);
+  try {
+    const res = uninstallRepo(repo);
+    assert.equal(res.removed, true);
+    assert.deepEqual(res.leftovers, [plugin]);
+    assert.deepEqual(fs.readdirSync(plugin), []);
+    assert.deepEqual(ls('.claude/skills'), []);
+    assert.deepEqual(ls('.agents/skills'), []);
+    assert.doesNotMatch(fs.readFileSync(path.join(repo, '.mcp.json'), 'utf8'), /agy-claude-bridge/);
+    assert.doesNotMatch(fs.readFileSync(path.join(repo, '.claude', 'settings.json'), 'utf8'), /bridge\.mjs/);
+  } finally {
+    await release();
+  }
+  assert.deepEqual(uninstallRepo(repo).leftovers, []);
+  assert.equal(fs.existsSync(plugin), false);
+});
+
+test('trocar de formato com uma pasta de skill em uso não interrompe o install', { skip: process.platform !== 'win32' }, async () => {
+  const { homeDir, repo } = installEnv();
+  installRepo(repo, { homeDir });
+  const release = await holdDir(path.join(repo, '.agents', 'skills', 'nexus-revisar'));
+  try {
+    installRepo(repo, { homeDir, skills: 'roteiro' });
+    assert.equal(runDoctor({ repoPath: repo, homeDir }).checks.find((c) => c.label === 'skills').ok, true);
+    assert.equal(fs.existsSync(path.join(repo, '.agents', 'skills', 'nexus-revisar', 'SKILL.md')), false);
+  } finally {
+    await release();
+  }
+});
+
+test('uninstall com arquivo que não pode ser apagado: segue e não diz que removeu', { skip: process.platform !== 'win32' }, () => {
+  const { homeDir, repo, ls } = installEnv();
+  installRepo(repo, { homeDir });
+  const file = path.join(repo, '.agents', 'plugins', 'agy-claude-bridge', 'plugin.json');
+  const real = fs.unlinkSync;
+  const realRm = fs.rmSync;
+  const denied = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+  fs.unlinkSync = (p) => (path.resolve(p) === file ? denied() : real(p));
+  fs.rmSync = (p, o) => (file.startsWith(path.resolve(p)) ? denied() : realRm(p, o));
+  try {
+    const res = uninstallRepo(repo);
+    assert.equal(res.removed, false);
+    assert.ok(res.leftovers.includes(file));
+    assert.deepEqual(ls('.claude/skills'), []);
+  } finally {
+    fs.unlinkSync = real;
+    fs.rmSync = realRm;
+  }
 });

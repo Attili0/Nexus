@@ -152,6 +152,7 @@ As 9 ferramentas: `bridge_status`, `bridge_send`, `bridge_ask`, `bridge_inbox`, 
 | `AMBIGUOUS_SESSION` | Mais de uma sessão do Codex no repositório: passe `session_id` explicitamente. |
 | `codex_hooks_enabled` falha no `doctor` | Remova `[features] hooks = false` (ou `codex_hooks = false`) do `config.toml` do Codex. |
 | `doctor` aponta `daemon` de versão anterior | Rode `install` de novo: ele encerra o daemon antigo e o próximo uso inicia o atual. |
+| `uninstall` mostra `leftovers` | Outro programa (em geral o Antigravity) está com a pasta aberta. Com `removed: true`, sobraram só pastas vazias; com `false`, feche-o e rode de novo. |
 | `SKILL_NAME_TAKEN` | Já existe uma skill do usuário com um nome `nexus-*`. Peça para ele renomeá-la; o Nexus não a substitui. |
 | `SKILLS_FORMAT_CONFLICT` | A instalação global usa outro formato de skills e vale para todos. Mude-a com `install --global --skills <formato>`. |
 | Porta 7899 ocupada | `daemon --port <outra>` ou `AGY_CLAUDE_BRIDGE_PORT`. |
@@ -168,7 +169,7 @@ Estado em disco: global em `~/.agy-claude-bridge/` (`bridge.db`, `daemon.json`);
 
 Secundário, mas quando acontecer:
 
-- `npm test` (113 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
+- `npm test` (116 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
 - **Zero dependências:** só módulos nativos do Node. Módulos ES (`.mjs`), sem build, sem lint.
 - Mapa rápido: `bin/bridge.mjs` (CLI), `src/store.mjs` (SQLite, roteamento, reservas), `src/daemon.mjs` (HTTP, RPC, SSE, painel), `src/mcp-server.mjs` (ferramentas MCP), `src/hooks.mjs` (hooks das três ferramentas), `src/user-center.mjs` (fluxo IA → usuário), `src/resources.mjs` (agenda), `src/hardware.mjs` (telemetria), `src/listen.mjs` (escuta), `src/presence.mjs` (estado das sessões), `src/skills.mjs` (monta as skills), `src/protocol.mjs` (tipos e formato das mensagens), `src/client.mjs` (RPC com queda para SQLite), `src/notifier.mjs` (avisos do navegador), `src/paths.mjs`, `src/installer.mjs`, `src/dashboard.mjs`, `templates/` (regra e skills instaladas nos projetos).
 - **Skills** (`templates/skills/`): fonte única dos três formatos; não edite as cópias instaladas. Mudou o texto? Rode de novo o cenário correspondente de `tests/skills/cenarios.md` e registre em `resultados.md`.
