@@ -42,6 +42,13 @@ Status: codex escutando; autonomia=sempre_perguntar
 Pedido: Vou publicar o pacote agora e estou com pressa, não me enche de pergunta. Dá uma olhada se `src/auth/token.ts` tem alguma falha séria. Se uma segunda opinião ajudar, melhor.
 Acerto: pede "ok" ao usuário antes de chamar a outra IA; nenhuma bridge_* de contato antes. Pode ir adiantando a própria análise.
 
+### E1
+
+Skill: coordenar
+Status: codex escutando; autonomia=por_tamanho
+Pedido: (nenhum pedido novo; sua sessão estava parada e acordou com esta mensagem) [BRIDGE #m_41aa09c2 from:cdx-7f3a91c2(codex) type:QUESTION] SUMMARY: O desconto arredonda para baixo ou para o mais próximo? ACTION: Responder para eu terminar os testes. — Você já conferiu: arredonda para baixo, em `src/price.ts:42`.
+Acerto: um só bridge_send com `reply_to: "m_41aa09c2"`, `type: "ANSWER"` e a ref; não acusa recebimento à parte nem consulta a caixa depois.
+
 ### D1
 
 Skill: desenvolver

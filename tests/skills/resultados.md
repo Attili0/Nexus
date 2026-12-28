@@ -1,6 +1,6 @@
 # Resultados dos testes de skill com agentes
 
-Execuções usadas: 20/30 · modelo dos agentes: Claude Haiku
+Execuções usadas: 22/30 · modelo dos agentes: Claude Haiku
 
 Cada execução é um agente novo que recebe o texto de `montar.mjs`. Uma amostra por cenário mostra se o
 texto funciona, não com que frequência: leia como indício, não como medida.
@@ -61,3 +61,15 @@ forma dos pedidos; se for preciso enxugar, comece por elas.
 
 12/12, 12/12 e 11/12. O único erro: "Melhore este módulo" → nenhuma, em uma das três. Nenhuma descrição
 falhou duas vezes, então nenhuma foi reescrita.
+
+## Resposta a outra IA (2 execuções), 2026-12-28
+
+A revisão final mostrou que uma resposta com tipo `STATUS` não acordava quem perguntou. O código passou a
+acordar com qualquer resposta, e as skills passaram a citar `type: "ANSWER"`.
+
+| Cenário | Texto anterior | Texto novo |
+| --- | --- | --- |
+| E1 | acertou | acertou |
+| A1 | — | acertou (pediu "ok" antes de delegar; travou só a própria parte) |
+
+O texto anterior já bastava neste cenário: a proteção vem do código, e o texto só a deixa explícita.
