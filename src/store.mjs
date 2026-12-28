@@ -1083,12 +1083,15 @@ export class BridgeStore {
     return row ? row.cnt : 0;
   }
 
-  /** Pendentes que pedem ação: os WAKE_TYPES e qualquer resposta a algo que a sessão enviou. */
+  /** Pendentes que pedem ação: os WAKE_TYPES, `action` preenchido e respostas a algo que a sessão enviou. */
   countWakeableMessages(sessionId) {
     return this.db.prepare(
       `SELECT COUNT(*) AS cnt FROM messages m WHERE m.to_session = ? AND m.status = 'pending' AND (
         m.type IN (${WAKE_TYPES.map(() => '?').join(', ')})
-        OR (m.type <> 'ACK' AND EXISTS (SELECT 1 FROM messages o WHERE o.id = m.reply_to AND o.from_session = m.to_session))
+        OR (m.type <> 'ACK' AND (
+          TRIM(COALESCE(m.action, ''), ' ' || CHAR(9, 10, 13)) <> ''
+          OR EXISTS (SELECT 1 FROM messages o WHERE o.id = m.reply_to AND o.from_session = m.to_session)
+        ))
       )`,
     ).get(sessionId, ...WAKE_TYPES).cnt;
   }

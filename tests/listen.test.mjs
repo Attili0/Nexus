@@ -109,6 +109,17 @@ test('mensagem que pede ação acorda; aviso de situação não', async () => {
   assert.equal(readState(root, id).wakes, 1);
 });
 
+test('pedido em action acorda mesmo em STATUS; ACK não', () => {
+  // STATUS é o tipo padrão: uma IA pede algo nele e o pedido ficava parado na caixa.
+  const { store, repo, id } = makeEnv();
+  const send = (type, action) => store.sendMessage({ repoPath: repo, fromSessionId: 'agy-peer0001', to: id, type, summary: 's', action });
+  send('STATUS', '   ');
+  send('ACK', 'ignorar');
+  assert.equal(store.countWakeableMessages(id), 0);
+  send('STATUS', 'Inclua sua solução no arquivo');
+  assert.equal(store.countWakeableMessages(id), 1);
+});
+
 test('freio: ao atingir o limite não consome, avisa uma vez e volta quando o usuário escreve', async () => {
   const { opts, send, store, hook, root, id } = listenEnv();
   store.setUserSettings({ wake_limit: 2 });

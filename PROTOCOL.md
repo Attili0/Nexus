@@ -87,7 +87,7 @@ scheduled/in_use ──usuário ou IA cancela──► cancelled
 
 - Cada sessão tem `.agent-bridge/signals/<id>.state.json`: `state` (`active`, `listening`, `idle`), `token` (a escuta mais nova substitui a anterior), `wakes` e `braked`.
 - **Presença**: `ativa` (houve atividade nos últimos 10 min), `escutando` (a escuta renovou o estado nos últimos 45 s) ou `fora`.
-- Só **mensagens que pedem ação** acordam: os `WAKE_TYPES` de `src/protocol.mjs` e qualquer resposta (`reply_to`) a algo que a própria sessão enviou, exceto `ACK`. As demais esperam a próxima atividade. Cada mensagem é entregue uma vez, mesmo com dois processos lendo ao mesmo tempo.
+- Só **mensagens que pedem ação** acordam: os `WAKE_TYPES` de `src/protocol.mjs`, qualquer mensagem com `action` preenchido e qualquer resposta (`reply_to`) a algo que a própria sessão enviou. `ACK` não acorda pelo `action` nem por ser resposta. As demais esperam a próxima atividade. Cada mensagem é entregue uma vez, mesmo com dois processos lendo ao mesmo tempo.
 - **Como acorda**: Claude Code, hook `Stop`/`SessionStart` com `asyncRewake`, código 2 e texto em stderr; Codex, `Stop` com `{"decision":"block","reason":…}`; Antigravity, `Stop` com `{"decision":"continue","reason":…}`.
 - A escuta termina se a sessão fechar (`SessionEnd`, ou o processo pai ou o leitor da saída deixar de existir), se outra escuta a substituir, se for desligada nas configurações ou após 24 h.
 - **Freio** (`wake_limit`, padrão 10, de 1 a 100): atingido o limite, a sessão não acorda mais, a mensagem fica na caixa e a central recebe um alerta. Uma mensagem do usuário à sessão zera a contagem.
