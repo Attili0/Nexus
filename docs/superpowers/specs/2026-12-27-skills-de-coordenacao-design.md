@@ -287,3 +287,17 @@ verdade e rodar a bateria completa de testes das skills sem gastar cota. Terá d
 Ponto de partida conhecido: o Ollama está instalado nesta máquina só com o `phi3:mini`, e a GPU é uma
 RTX 3050 de 4 GB. Esse modelo é pequeno demais para julgar as skills: uma falha dele não diria se o
 problema está na skill ou no modelo. A escolha do modelo faz parte dessa etapa.
+
+## 13. Resultado da prova de escuta (2026-12-28)
+
+| Ferramenta | Acorda | Janela livre durante a espera | Ao parar ou fechar |
+|---|---|---|---|
+| Antigravity App (Windows) | Sim | Só com um ajuste: a janela mostra "Working" e o que o usuário escreve vai para uma fila | O processo-pai do hook morre em até 5 s; a escuta percebe e sai |
+| Claude Code | Documentado (`asyncRewake`); a conferir com o código definitivo | Sim, pela documentação | A conferir |
+| Codex | Não testado (não instalado) | Desconhecido | Desconhecido |
+
+**Ajuste no Antigravity:** a mensagem na fila aparece como arquivo em
+`<artifactDirectoryPath>/.system_generated/messages/undelivered/`. A escuta observa essa pasta e,
+ao ver um arquivo, devolve a vez; a mensagem do usuário foi atendida 0,2 s depois. A pasta não é
+documentada: se mudar de lugar, a mensagem fica na fila até o usuário usar o botão de parar.
+Os hooks foram recarregados sem reabrir a janela.
