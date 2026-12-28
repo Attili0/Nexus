@@ -7,7 +7,7 @@ Você planeja; quem pediu o roteiro coordena. Não crie tarefas nem chame outras
 1. Leia o pedido e as `refs`. Escolha os casos que se aplicam e leia **só esses** em `casos/`: desenvolver, depurar, refatorar, revisar, pesquisar, seguranca, experimentos, conteudo.
 2. Veja em `bridge_status` quem está `ativa` ou `escutando`. Só dê partes a elas.
 3. Escreva `.agent-bridge/roteiros/<data>-<assunto>.md` no modelo abaixo.
-4. Devolva o caminho com `bridge_send`, `reply_to` e um resumo de uma linha. Se foi o usuário quem pediu, mostre o roteiro a ele.
+4. Devolva o caminho com `bridge_send`, `type: "ANSWER"`, `reply_to` e um resumo de uma linha. Se foi o usuário quem pediu, mostre o roteiro a ele.
 
 ## Modelo
 

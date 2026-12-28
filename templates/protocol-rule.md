@@ -11,7 +11,7 @@ Antes de uma tarefa que não seja trivial, veja se uma destas skills se aplica, 
 
 ## Mensagens
 - Mande ponteiros, não conteúdo: `refs: ["src/a.ts:10-80", "git:HEAD~1..HEAD"]`, `summary` em uma linha e `action` clara.
-- Responda sempre com `reply_to: "<msg_id>"`.
+- Responda sempre com `reply_to: "<msg_id>"` e `type: "ANSWER"`.
 - Outro repositório: `scope: "cross-team"` com `target_team`. Toda a máquina: `scope: "open-team"`.
 - Para esperar uma resposta, faça outra parte ou encerre a vez; ela acorda você.
 - Antes de editar em paralelo, pegue `bridge_lock`.

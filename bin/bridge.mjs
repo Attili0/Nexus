@@ -10,7 +10,7 @@ import {
 } from '../src/paths.mjs';
 import { deriveSessionId, formatInboxBlock } from '../src/protocol.mjs';
 import { BridgeStore, formatPeerShort } from '../src/store.mjs';
-import { isProcessAlive, readDaemonInfo, startDaemon } from '../src/daemon.mjs';
+import { isProcessAlive, readDaemonInfo, startDaemon, stopOutdatedDaemon } from '../src/daemon.mjs';
 import { BridgeClient } from '../src/client.mjs';
 import { runStdioMcpServer } from '../src/mcp-server.mjs';
 import { runHook, readStdinUtf8 } from '../src/hooks.mjs';
@@ -213,6 +213,9 @@ async function main() {
         console.log(JSON.stringify(installGlobal({ homeDir, dryRun, skills }), null, 2));
       } else {
         console.log(JSON.stringify(installRepo(String(flags.repo || process.cwd()), { dryRun, skills }), null, 2));
+      }
+      if (!dryRun && await stopOutdatedDaemon()) {
+        console.error('Daemon de versão anterior encerrado; o próximo uso inicia o atual.');
       }
       break;
     }

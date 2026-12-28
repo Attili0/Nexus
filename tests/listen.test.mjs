@@ -292,3 +292,59 @@ test('instalador liga a escuta nas três ferramentas', () => {
   assert.ok(codex.SessionEnd[0].hooks[0].timeout <= 3);
   assert.equal(read('.agents', 'plugins', 'agy-claude-bridge', 'hooks.json')['agy-claude-bridge'].Stop[0].timeout, 86400);
 });
+
+// --- Correções da revisão final -------------------------------------------
+
+test('leitor sumiu com o processo pai ainda vivo: a mensagem continua pendente', { skip: process.platform !== 'win32' }, async () => {
+  const { dir, repo, root, id, send, store } = listenEnv();
+  const child = spawn(process.execPath, [BRIDGE_BIN, 'hook', '--engine', 'claude', '--event', 'Listen'], { env: { ...process.env, AGY_CLAUDE_BRIDGE_HOME: dir } });
+  const closed = new Promise((r) => child.on('exit', r));
+  child.stdin.end(JSON.stringify({ session_id: 'aaaaaaaa', cwd: repo }));
+  await until(() => presenceOf(root, id) === 'escutando', 8000);
+  child.stdout.destroy(); // como a ferramenta morta; este processo, o pai, segue vivo
+  await sleep(200);
+  send('QUESTION', 'alguém aí?');
+  assert.equal(await closed, 0);
+  assert.equal(store.countPendingMessages(id), 1);
+  assert.equal(presenceOf(root, id), 'fora');
+});
+
+test('resposta acorda quem perguntou, seja qual for o tipo; confirmação de leitura não', () => {
+  const { store, repo, id, readWake } = makeEnv();
+  const asked = store.sendMessage({ repoPath: repo, fromSessionId: id, to: 'agy-peer0001', type: 'QUESTION', summary: 'pode revisar?' });
+  const reply = (type, replyTo) => store.sendMessage({ repoPath: repo, fromSessionId: 'agy-peer0001', to: id, type, summary: 'r', replyTo });
+  reply('ACK', asked.msg_id);
+  assert.equal(readWake().wakeable, 0);
+  reply('STATUS', 'm_inexistente');
+  assert.equal(readWake().wakeable, 0);
+  reply('STATUS', asked.msg_id);
+  assert.equal(readWake().wakeable, 1);
+});
+
+test('banco ocupado não encerra a escuta', async () => {
+  const { opts, send, root, id } = listenEnv();
+  let failures = 3;
+  const openStore = (p) => {
+    if (failures-- > 0) throw new Error('database is locked');
+    return new BridgeStore(p);
+  };
+  const w = waitForWake({ ...opts, openStore });
+  await until(() => presenceOf(root, id) === 'escutando');
+  failures = 2;
+  send('QUESTION', 'oi?');
+  const r = await w;
+  assert.equal(r.reason, 'message');
+  assert.match(r.text, /oi\?/);
+  assert.ok(failures < 0, 'as falhas simuladas aconteceram');
+});
+
+test('subagente do Claude não derruba a escuta nem fica com a mensagem', async () => {
+  const { opts, send, hook, listening, root, id } = listenEnv();
+  const w = waitForWake(opts);
+  await listening();
+  assert.deepEqual(hook('PostToolUse', { tool_name: 'Read', agent_id: 'agent-abc123' }), {});
+  assert.equal(presenceOf(root, id), 'escutando');
+  send('QUESTION', 'para a principal');
+  assert.deepEqual(hook('PostToolUse', { tool_name: 'Read', agent_id: 'agent-abc123' }), {});
+  assert.match((await w).text, /para a principal/);
+});

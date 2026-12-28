@@ -95,9 +95,26 @@ export function writeSkills(skillsDir, skills) {
   }
 }
 
-/** Remove só as skills que o Nexus instala; as do usuário ficam. Devolve as removidas. */
+/** Foi o Nexus que escreveu esta skill? O nome não basta: o usuário pode ter uma igual. */
+function isOurs(skillsDir, name) {
+  try {
+    const text = fs.readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
+    return FORMAT_MARK.test(text) || (name === 'bridge-collab' && text.includes('Nexus Bridge'));
+  } catch {
+    return false;
+  }
+}
+
+/** Skills do usuário que têm o nome de uma das que seriam escritas em `skillsDir`. */
+export function takenSkillPaths(skillsDir, names) {
+  return names
+    .filter((name) => fs.existsSync(path.join(skillsDir, name, 'SKILL.md')) && !isOurs(skillsDir, name))
+    .map((name) => path.join(skillsDir, name));
+}
+
+/** Remove só as skills que o Nexus instalou; as do usuário ficam. Devolve as removidas. */
 export function removeNexusSkills(skillsDir) {
-  const removed = NEXUS_SKILL_NAMES.filter((name) => fs.existsSync(path.join(skillsDir, name)));
+  const removed = NEXUS_SKILL_NAMES.filter((name) => isOurs(skillsDir, name));
   for (const name of removed) fs.rmSync(path.join(skillsDir, name), { recursive: true, force: true });
   return removed;
 }

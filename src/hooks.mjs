@@ -364,6 +364,8 @@ function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallbac
 
   // Fast-path PostToolUse: avoid double-reading right after bridge_inbox; skip SQLite if no wake file!
   if (event === 'PostToolUse') {
+    // Subagentes usam o id da sessão principal, mas a caixa e a escuta são só dela.
+    if (payload.agent_id) return {};
     markActive(repo.repoRoot, sessionId);
     const toolName = String(payload.tool_name || '');
     if (toolName.endsWith('bridge_inbox') || !fs.existsSync(wakePath)) {

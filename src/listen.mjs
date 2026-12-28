@@ -8,8 +8,20 @@ import { BridgeStore } from './store.mjs';
 // Pouco menos que o timeout de 24 h do hook, para encerrar por conta própria.
 const DEFAULT_MAX_MS = 86340000;
 
-/** O processo que abriu o hook ainda existe? Se morreu, ninguém leria a resposta. */
-export function defaultParentAlive() {
+const INITIAL_PPID = process.ppid;
+
+/**
+ * Ainda há quem leia a resposta deste hook? Olhar só o processo pai não basta: no Windows o
+ * Claude Code usa o Git Bash, que sobrevive a ele. Lá, escrever zero bytes não produz saída,
+ * mas falha com EPIPE quando o leitor sumiu.
+ */
+export function defaultReaderAlive() {
+  if (process.ppid !== INITIAL_PPID) return false; // adotado por outro processo (Linux e macOS)
+  try {
+    fs.writeSync(1, '');
+  } catch (err) {
+    if (['EPIPE', 'EOF'].includes(err.code)) return false;
+  }
   try {
     process.kill(process.ppid, 0);
     return true;
@@ -72,8 +84,9 @@ export async function waitForWake({
   pollMs = 350,
   heartbeatMs = 10000,
   maxMs = DEFAULT_MAX_MS,
-  parentAlive = defaultParentAlive,
+  parentAlive = defaultReaderAlive,
   interrupted = () => false,
+  openStore = (p) => new BridgeStore(p),
 }) {
   const token = crypto.randomBytes(6).toString('hex');
   const startedAt = Date.now();
@@ -86,8 +99,12 @@ export async function waitForWake({
     return { reason, text: '' };
   };
   const withStore = (fn) => {
-    const store = new BridgeStore(dbPath || undefined);
+    const store = openStore(dbPath || undefined);
     try { return fn(store); } finally { store.close(); }
+  };
+  // Banco ocupado é passageiro: sair por isso deixaria a sessão dormindo sem ninguém saber.
+  const tryStore = (fn, fallback) => {
+    try { return withStore(fn); } catch { return fallback; }
   };
 
   let lastBeat = 0;
@@ -96,10 +113,10 @@ export async function waitForWake({
     if (started && !isMine()) return { reason: 'superseded', text: '' };
     if (Date.now() - lastBeat >= heartbeatMs) {
       if (!parentAlive()) return leave('orphan');
-      const enabled = withStore((store) => {
+      const enabled = tryStore((store) => {
         store.touchSession(sessionId);
         return store.getUserSettings().listen[engine];
-      });
+      }, true);
       if (!enabled) {
         writeState(repoRoot, sessionId, { state: 'idle', token: null });
         return { reason: 'disabled', text: '' };
@@ -112,7 +129,7 @@ export async function waitForWake({
     if (interrupted()) return leave('interrupted');
     if (hasWakeSignal(repoRoot, sessionId)) {
       if (!parentAlive()) return leave('orphan');
-      const taken = withStore((store) => takeWake({ store, sessionId, repoRoot }));
+      const taken = tryStore((store) => takeWake({ store, sessionId, repoRoot }), null);
       if (taken?.braked) return { reason: 'braked', text: '' };
       if (taken) return { reason: 'message', text: taken.text };
     }

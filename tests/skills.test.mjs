@@ -16,6 +16,8 @@ import { buildSkills, CASE_NAMES, detectSkillFormat, listSkills, NEXUS_SKILL_NAM
 
 const BRIDGE_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'bridge.mjs');
 const BIN = 'C:/Ferramentas/código/bin/bridge.mjs';
+// Início da skill que versões anteriores instalavam, sem a marca de formato.
+const OLD_SKILL = '---\nname: bridge-collab\ndescription: Playbooks for collaboration via Nexus Bridge.\n---\n';
 const CENTRAL = '# Coordenar\n\nREGRAS-DA-CENTRAL: node "{{BRIDGE_BIN}}" status';
 
 function fakeSource() {
@@ -82,6 +84,7 @@ test('remover só apaga skills do Nexus', () => {
   fs.mkdirSync(path.join(dir, 'minha-skill'));
   fs.mkdirSync(path.join(dir, 'nexus-do-usuario'));
   fs.mkdirSync(path.join(dir, 'bridge-collab'));
+  fs.writeFileSync(path.join(dir, 'bridge-collab', 'SKILL.md'), OLD_SKILL);
   writeSkills(dir, build('padrao'));
   const removed = removeNexusSkills(dir);
   assert.equal(removed.length, 10);
@@ -120,7 +123,7 @@ test('instala padrao, troca para roteiro e preserva skills do usuário', () => {
   const { homeDir, repo, ls } = installEnv();
   for (const p of ['.claude/skills/minha', '.agents/skills/minha', '.claude/skills/bridge-collab', '.agents/plugins/agy-claude-bridge/skills/bridge-collab']) {
     fs.mkdirSync(path.join(repo, p), { recursive: true });
-    fs.writeFileSync(path.join(repo, p, 'SKILL.md'), 'x');
+    fs.writeFileSync(path.join(repo, p, 'SKILL.md'), p.endsWith('bridge-collab') ? OLD_SKILL : 'x');
   }
   installRepo(repo, { homeDir });
   for (const d of ['.claude/skills', '.agents/skills']) {
@@ -252,4 +255,17 @@ test('fonte real: cada caso tem as seções na ordem e chama a central uma vez',
     assert.equal(text.split('{{CENTRAL}}').length, 2, name);
     assert.deepEqual([...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]), sections, name);
   }
+});
+
+test('skill do usuário com nome igual ao do Nexus: não é substituída nem removida', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-skill-home-'));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-skill-repo-'));
+  fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+  const mine = path.join(repo, '.claude', 'skills', 'nexus-revisar', 'SKILL.md');
+  fs.mkdirSync(path.dirname(mine), { recursive: true });
+  fs.writeFileSync(mine, '---\nname: nexus-revisar\n---\nminha');
+  assert.throws(() => installRepo(repo, { homeDir: home }), /SKILL_NAME_TAKEN.*nexus-revisar/);
+  assert.equal(fs.existsSync(path.join(repo, '.mcp.json')), false, 'nada é escrito');
+  uninstallRepo(repo);
+  assert.match(fs.readFileSync(mine, 'utf8'), /minha/);
 });

@@ -33,6 +33,29 @@ export function readDaemonInfo() {
   }
 }
 
+/** Aumente quando uma mudança exigir que o daemon em execução seja trocado. */
+export const DAEMON_API = 2;
+
+/** Daemon em execução de uma versão anterior, que não conhece as ações novas; ou null. */
+export function outdatedDaemon() {
+  const info = readDaemonInfo();
+  return info && isProcessAlive(info.pid) && !(info.api >= DAEMON_API) ? info : null;
+}
+
+/** Encerra o daemon antigo; o próximo uso inicia o atual. Devolve se encerrou. */
+export async function stopOutdatedDaemon() {
+  const info = outdatedDaemon();
+  if (!info) return false;
+  try {
+    const res = await fetch(`http://${info.host || '127.0.0.1'}:${info.port}/health`, { signal: AbortSignal.timeout(2000) });
+    if ((await res.json()).pid !== info.pid) return false; // o número foi reaproveitado por outro programa
+    process.kill(info.pid);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isProcessAlive(pid) {
   if (!pid || typeof pid !== 'number') return false;
   try {
@@ -488,6 +511,9 @@ export async function startDaemon({
       if (sent.length > 0) {
         emitEvent('resource', { repo_key: GLOBAL_REPO_KEY, kind: 'reminder', count: sent.length });
       }
+      for (const id of store.checkUnclaimedTasks()) {
+        emitEvent('task', { repo_key: store.getTask(id).repo_key, task_id: id, kind: 'unclaimed' });
+      }
       const advanced = store.advanceUserReservations();
       for (const m of advanced.messages || []) {
         emitEvent('message', m);
@@ -548,6 +574,7 @@ export async function startDaemon({
     if (url.pathname === '/health' && req.method === 'GET') {
       sendJson(res, 200, {
         ok: true,
+        api: DAEMON_API,
         pid: process.pid,
         uptime_sec: Math.round(process.uptime()),
         sse_clients: sseClients.size,
@@ -821,6 +848,7 @@ export async function startDaemon({
   });
 
   const info = {
+    api: DAEMON_API,
     pid: process.pid,
     host,
     port: boundPort,

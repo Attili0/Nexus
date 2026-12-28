@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { outdatedDaemon } from './daemon.mjs';
 import { ensureDir, ensureGitExclude, resolveRepoInfo, toCommandPath } from './paths.mjs';
-import { assertSkillFormat, buildSkills, detectSkillFormat, listSkills, removeNexusSkills, renderCatalog, writeSkills } from './skills.mjs';
+import { assertSkillFormat, buildSkills, detectSkillFormat, listSkills, removeNexusSkills, renderCatalog, takenSkillPaths, writeSkills } from './skills.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -247,6 +248,15 @@ function globalSkillDirs(homeDir) {
   ];
 }
 
+/** Verificado antes de qualquer escrita: uma skill do usuário nunca é substituída. */
+function assertSkillNamesFree(dirs, skills) {
+  const taken = dirs.flatMap((dir) => takenSkillPaths(dir, skills.map((s) => s.name)));
+  if (taken.length === 0) return;
+  const err = new Error(`SKILL_NAME_TAKEN: já existe uma skill sua com nome usado pelo Nexus: ${taken.join(', ')}. Renomeie-a e instale de novo.`);
+  err.code = 'SKILL_NAME_TAKEN';
+  throw err;
+}
+
 /** Remove primeiro: trocar de formato não pode deixar skills do formato anterior. */
 function replaceSkills(dirs, skills) {
   for (const dir of dirs) {
@@ -477,6 +487,7 @@ export function installRepo(repoPath, { dryRun = false, bridgeBin = BRIDGE_BIN, 
   const active = resolveRepoSkillFormat({ skills, repoRootNative: repo.repoRootNative, homeDir }); // recusa antes de escrever
   const ruleText = buildRuleText(active.format);
   const skillDirs = repoSkillDirs(repo.repoRootNative);
+  if (active.scope === 'repo') assertSkillNamesFree(skillDirs, buildSkills({ format: active.format, bridgeBin }));
 
   const actions = [
     path.join(repo.repoRootNative, '.agents', 'plugins', PLUGIN_NAME),
@@ -521,6 +532,7 @@ export function installGlobal({ homeDir = os.homedir(), dryRun = false, bridgeBi
   const active = { format, scope: 'global' };
   const ruleText = buildRuleText(format);
   const skillDirs = globalSkillDirs(homeDir);
+  assertSkillNamesFree(skillDirs, buildSkills({ format, bridgeBin }));
 
   const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_NAME);
   const claudeJson = path.join(homeDir, '.claude.json');
@@ -610,6 +622,13 @@ export function runDoctor({ repoPath = null, homeDir = os.homedir(), checkGlobal
     ok: fs.existsSync(BRIDGE_BIN),
     label: 'bridge_bin',
     detail: fs.existsSync(BRIDGE_BIN) ? BRIDGE_BIN : `missing ${BRIDGE_BIN}`,
+  });
+
+  const oldDaemon = outdatedDaemon();
+  checks.push({
+    ok: !oldDaemon,
+    label: 'daemon',
+    detail: oldDaemon ? `o daemon em execução (pid ${oldDaemon.pid}) é de uma versão anterior; rode install para trocá-lo` : 'ok',
   });
 
   if (checkGlobal) {

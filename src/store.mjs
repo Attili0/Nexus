@@ -231,6 +231,9 @@ export const DEFAULT_USER_SETTINGS = Object.freeze({
   wake_limit: 10,
 });
 
+const UNCLAIMED_AFTER_MS = 5 * 60000;
+const UNCLAIMED_MAX_AGE_MS = 60 * 60000;
+
 const NOTIFICATION_COLUMNS = [
   'kind', 'status', 'from_session', 'from_team', 'repo_key', 'priority', 'summary', 'action',
   'refs_json', 'body_inline', 'artifact_path', 'reservation_id', 'origin_msg_id', 'reply_msg_id',
@@ -290,9 +293,9 @@ export class BridgeStore {
   constructor(dbPath = getDbPath()) {
     this.dbPath = dbPath;
     this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA busy_timeout = 5000;'); // primeiro: os comandos seguintes já podem esperar o banco
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
-    this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA_SQL);
     this._migrateLegacySchema();
@@ -309,6 +312,7 @@ export class BridgeStore {
     ensureColumn('messages', 'scope', "TEXT NOT NULL DEFAULT 'team'");
     ensureColumn('messages', 'from_team', 'TEXT');
     ensureColumn('messages', 'to_team', 'TEXT');
+    ensureColumn('tasks', 'unclaimed_notified', 'INTEGER NOT NULL DEFAULT 0');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_messages_scope ON messages(scope, created_at DESC);');
   }
 
@@ -1079,10 +1083,13 @@ export class BridgeStore {
     return row ? row.cnt : 0;
   }
 
-  /** Pendentes que pedem ação (ver WAKE_TYPES). */
+  /** Pendentes que pedem ação: os WAKE_TYPES e qualquer resposta a algo que a sessão enviou. */
   countWakeableMessages(sessionId) {
     return this.db.prepare(
-      `SELECT COUNT(*) AS cnt FROM messages WHERE to_session = ? AND status = 'pending' AND type IN (${WAKE_TYPES.map(() => '?').join(', ')})`,
+      `SELECT COUNT(*) AS cnt FROM messages m WHERE m.to_session = ? AND m.status = 'pending' AND (
+        m.type IN (${WAKE_TYPES.map(() => '?').join(', ')})
+        OR (m.type <> 'ACK' AND EXISTS (SELECT 1 FROM messages o WHERE o.id = m.reply_to AND o.from_session = m.to_session))
+      )`,
     ).get(sessionId, ...WAKE_TYPES).cnt;
   }
 
@@ -1229,7 +1236,7 @@ export class BridgeStore {
     return this.db.prepare('SELECT * FROM resource_reservations WHERE id = ?').get(id) || null;
   }
 
-  _notifyReservationEvent({ toSessionId, type, priority = 'high', summary, action = '', body = '' }) {
+  _notifyReservationEvent({ toSessionId, type, priority = 'high', summary, action = '', body = '', taskId = null }) {
     try {
       const target = this.getSession(toSessionId);
       if (!target) return null;
@@ -1244,6 +1251,7 @@ export class BridgeStore {
         summary,
         action,
         body,
+        taskId,
       });
     } catch {
       return null;
@@ -1932,6 +1940,29 @@ export class BridgeStore {
   }
 
   /** Cancela uma tarefa em aberto. Só quem a criou (ou o usuário) pode; avisa quem estava com ela. */
+  /**
+   * Delegação que ninguém assumiu: avisa quem criou, uma vez, para ela não esperar para sempre.
+   * Chamado periodicamente pelo daemon. Tarefas com mais de 1 h já não têm quem as espere.
+   */
+  checkUnclaimedTasks({ nowMs = Date.now() } = {}) {
+    const rows = this.db.prepare(`
+      SELECT id, title, created_by FROM tasks t
+      WHERE status = 'open' AND unclaimed_notified = 0 AND created_at BETWEEN ? AND ?
+        AND EXISTS (SELECT 1 FROM messages m WHERE m.task_id = t.id AND m.type = 'TASK_DELEGATE')
+    `).all(nowMs - UNCLAIMED_MAX_AGE_MS, nowMs - UNCLAIMED_AFTER_MS);
+    for (const t of rows) {
+      this.db.prepare('UPDATE tasks SET unclaimed_notified = 1 WHERE id = ?').run(t.id);
+      this._notifyReservationEvent({
+        toSessionId: t.created_by,
+        type: 'TASK_UPDATE',
+        summary: `Tarefa #${t.id} segue sem dona após 5 min: ${t.title}`,
+        action: `Cancele com bridge_task({ op: "cancel", task_id: "${t.id}" }) e faça você, ou passe a outra sessão`,
+        taskId: t.id,
+      });
+    }
+    return rows.map((t) => t.id);
+  }
+
   cancelTask({ taskId, sessionId, notes = '', repoPath = null }) {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`Task "${taskId}" not found.`);
@@ -1951,7 +1982,7 @@ export class BridgeStore {
           repoPath,
           fromSessionId: sessionId,
           to: task.assigned_to,
-          type: 'BLOCKER',
+          type: 'TASK_UPDATE',
           priority: 'high',
           taskId,
           summary: `Tarefa #${taskId} cancelada: ${task.title}`,

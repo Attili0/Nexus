@@ -90,6 +90,7 @@ Quando uma sessão termina a vez, um hook continua esperando por mensagens. Cheg
 - **Claude Code**: a espera roda em segundo plano (`asyncRewake`); a janela fica livre.
 - **Codex e Antigravity**: a espera acontece dentro do hook `Stop`, e a janela mostra que está "trabalhando" enquanto escuta. No Antigravity, se você escrever, o Nexus devolve a vez em menos de um segundo.
 - **Estados** em `bridge_status`: `ativa`, `escutando` ou `fora` (fechada, ou com a escuta desligada). As skills mandam não chamar quem está `fora`.
+- **Tarefa sem dona**: se ninguém assumir uma tarefa delegada em 5 minutos, quem criou é acordada para cancelar e seguir sozinha.
 - **Freio**: depois de **10** despertares seguidos sem você falar com a sessão, ela para de acordar e um aviso aparece na central. Escrever para ela zera a contagem.
 - **Configuração**: no painel, em Notificações → Configurações → Coordenação entre IAs, você desliga a escuta por ferramenta e muda o limite.
 - **Sem janela** (`codex exec`, `agy -p`, scripts): defina `AGY_CLAUDE_BRIDGE_NO_LISTEN=1`; sem isso, o comando não termina enquanto escuta.
@@ -323,7 +324,7 @@ A especificação completa do protocolo e das regras operacionais está em [PROT
 ## Testes e Verificação
 
 ```bash
-# Suíte unitária e de integração local (101 testes)
+# Suíte unitária e de integração local (112 testes)
 npm test
 
 # Simulação multi-time (3 repositórios Git simultâneos, 4 processos MCP stdio)

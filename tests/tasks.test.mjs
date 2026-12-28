@@ -90,7 +90,7 @@ test('cancelar: só quem criou, avisa a dona e fecha a tarefa', () => {
   claim(task.id, CDX);
   assert.throws(() => cancel(task.id, CDX), /TASK_NOT_OWNER/);
   assert.equal(cancel(task.id, CC).task.status, 'cancelled');
-  assert.match(pendingFor(CDX), /BLOCKER.*cancelada/);
+  assert.match(pendingFor(CDX), /TASK_UPDATE.*cancelada/);
   assert.equal(cancel(task.id, CC).notification, null, 'cancelar de novo não avisa outra vez');
   assert.throws(() => claim(task.id, CDX), /TASK_CLOSED/);
   assert.throws(() => submit(task.id, CDX), /TASK_CLOSED/);
@@ -118,4 +118,34 @@ test('tarefa antiga com assigned_to em texto livre pode ser listada e assumida',
   assert.throws(() => claim('t_engine', AGY), /TASK_RESERVED/);
   assert.equal(claim('t_engine', CC).assigned_to, CC);
   assert.equal(claim('t_ghost', AGY).assigned_to, AGY);
+});
+
+test('cancelamento acorda a dona sem virar alerta para o usuário', () => {
+  const { store, create, claim, cancel } = makeEnv();
+  const { task } = create({ assignTo: CDX });
+  claim(task.id, CDX);
+  store.consumePendingMessages(CDX);
+  cancel(task.id, CC);
+  assert.equal(store.countWakeableMessages(CDX), 1);
+  assert.equal(store.listNotifications({}).length, 0);
+});
+
+test('delegação sem ninguém em 5 minutos avisa quem criou, uma vez', () => {
+  const { store, create, claim, pendingFor } = makeEnv();
+  const waiting = create({ assignTo: CDX }).task;
+  const taken = create({ assignTo: AGY }).task;
+  claim(taken.id, AGY);
+  create({ assignTo: CC }); // para si mesma: não foi delegada
+  const at = (min) => Date.now() + min * 60000;
+  assert.deepEqual(store.checkUnclaimedTasks({ nowMs: at(4) }), []);
+  assert.deepEqual(store.checkUnclaimedTasks({ nowMs: at(6) }), [waiting.id]);
+  assert.deepEqual(store.checkUnclaimedTasks({ nowMs: at(7) }), []);
+  assert.equal(store.countWakeableMessages(CC), 1);
+  assert.match(pendingFor(CC), new RegExp(`TASK_UPDATE.*${waiting.id}`));
+});
+
+test('tarefa antiga nunca assumida não gera aviso atrasado', () => {
+  const { store, create } = makeEnv();
+  create({ assignTo: CDX });
+  assert.deepEqual(store.checkUnclaimedTasks({ nowMs: Date.now() + 2 * 3600000 }), []);
 });

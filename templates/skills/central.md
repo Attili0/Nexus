@@ -82,10 +82,11 @@ bridge_task({
 
 `spec` sempre traz **Objetivo**, **Limites**, **Pronto quando** e **Ok do usuário** (`sim` ou `não precisa: autonomia livre`).
 
-Antes de editar em paralelo, cada IA pega `bridge_lock` **só da própria parte**. Travar a pasta que você delegou impede a outra de trabalhar. Se ninguém assumir em 5 minutos, `bridge_task({ op: "cancel", task_id })` e faça você.
+Antes de editar em paralelo, cada IA pega `bridge_lock` **só da própria parte**. Travar a pasta que você delegou impede a outra de trabalhar. Se ninguém assumir em 5 minutos, o Nexus acorda você: `bridge_task({ op: "cancel", task_id })` e faça você.
 
 ## 5. Esperar e encerrar
 
+- Responda com `reply_to` e `type: "ANSWER"`: é o que acorda quem espera.
 - Faça outra parte ou **encerre a vez**: a resposta acorda você. Não fique consultando `bridge_inbox`.
 - Nunca peça ao usuário para levar recado nem para abrir a outra janela.
 - GPU e RAM grande: reserve antes, inclusive em teste curto.

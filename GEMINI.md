@@ -126,7 +126,7 @@ Se as ferramentas `bridge_*` aparecem para você, este projeto (ou o global) já
 
 - **Seu id de sessão** aparece no banner `[NEXUS BRIDGE] session_id="…"` injetado pelos hooks. Passe `session_id` nas chamadas `bridge_*`.
 - **Ponteiros, não conteúdo:** mande `refs` (`arquivo:linha`, `git:HEAD~1..HEAD`) em vez de colar arquivos ou diffs. `summary` em uma linha, `action` clara. Corpos acima de 1200 caracteres vão para `.agent-bridge/artifacts/`.
-- **Responder:** sempre com `reply_to: "<msg_id>"`. Pergunta rápida a outra IA: `bridge_ask`.
+- **Responder:** sempre com `reply_to: "<msg_id>"` e `type: "ANSWER"`. Pergunta rápida a outra IA: `bridge_ask`.
 - **Editar em paralelo:** pegue `bridge_lock` antes; o hook bloqueia edições em arquivos com lock de outra sessão.
 - **Hardware:** sem reserva, sem GPU, inclusive em testes curtos. Ciclo `bridge_resource` `reserve` → `activate` (use o `CUDA_VISIBLE_DEVICES` retornado) → `release` logo ao terminar. Reserve RAM grande sempre. Nunca encerre processos de outro time. Ao receber `USER_PREEMPTION`, salve o progresso e libere.
 - **Falar com o usuário:** `bridge_user`:
@@ -146,6 +146,8 @@ As 9 ferramentas: `bridge_status`, `bridge_send`, `bridge_ask`, `bridge_inbox`, 
 | `AMBIGUOUS_PEER` | Há mais de duas sessões no repositório: passe o alvo (`to`) ou pareie com `bridge_status({ pair_with })`. |
 | `AMBIGUOUS_SESSION` | Mais de uma sessão do Codex no repositório: passe `session_id` explicitamente. |
 | `codex_hooks_enabled` falha no `doctor` | Remova `[features] hooks = false` (ou `codex_hooks = false`) do `config.toml` do Codex. |
+| `doctor` aponta `daemon` de versão anterior | Rode `install` de novo: ele encerra o daemon antigo e o próximo uso inicia o atual. |
+| `SKILL_NAME_TAKEN` | Já existe uma skill do usuário com um nome `nexus-*`. Peça para ele renomeá-la; o Nexus não a substitui. |
 | Porta 7899 ocupada | `daemon --port <outra>` ou `AGY_CLAUDE_BRIDGE_PORT`. |
 | Rede local bloqueada (sandbox) | Nada a fazer: o cliente cai para acesso direto ao SQLite. `watch` funciona só com arquivos. |
 | Antivírus reclama de `node.exe` | O Nexus não abre processos para notificar. O único processo externo é a telemetria (`nvidia-smi` e afins, a cada poucos segundos, enquanto o daemon roda). |
@@ -160,7 +162,7 @@ Estado em disco: global em `~/.agy-claude-bridge/` (`bridge.db`, `daemon.json`);
 
 Secundário, mas quando acontecer:
 
-- `npm test` (101 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
+- `npm test` (112 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
 - **Zero dependências:** só módulos nativos do Node. Módulos ES (`.mjs`), sem build, sem lint.
 - Mapa rápido: `bin/bridge.mjs` (CLI), `src/store.mjs` (SQLite, roteamento, reservas), `src/daemon.mjs` (HTTP, RPC, SSE, painel), `src/mcp-server.mjs` (ferramentas MCP), `src/hooks.mjs` (hooks das três ferramentas), `src/user-center.mjs` (fluxo IA → usuário), `src/resources.mjs` (agenda), `src/hardware.mjs` (telemetria), `src/listen.mjs` (escuta), `src/presence.mjs` (estado das sessões), `src/skills.mjs` (monta as skills), `src/protocol.mjs` (tipos e formato das mensagens), `src/client.mjs` (RPC com queda para SQLite), `src/notifier.mjs` (avisos do navegador), `src/paths.mjs`, `src/installer.mjs`, `src/dashboard.mjs`, `templates/` (regra e skills instaladas nos projetos).
 - **Skills** (`templates/skills/`): fonte única dos três formatos; não edite as cópias instaladas. Mudou o texto? Rode de novo o cenário correspondente de `tests/skills/cenarios.md` e registre em `resultados.md`.
