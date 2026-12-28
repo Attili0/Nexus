@@ -66,8 +66,8 @@ As três saem de **uma só fonte**. O instalador monta o formato escolhido, ent�
 Substitui `bridge-collab`. Contém, nesta ordem:
 
 **a) Vale chamar outra IA?** A IA começa por `bridge_status`, que mostra quem está aberto, o
-nível de autonomia e o formato. Chama outra IA só se houver uma sessão disponível **e** pelo
-menos um destes sinais:
+nível de autonomia e o formato. Chama outra IA só se houver uma sessão ao alcance (ver abaixo)
+**e** pelo menos um destes sinais:
 - duas ou mais partes sem dependência entre si e sem arquivos em comum;
 - um erro custaria mais que uma revisão (segurança, dados, algo irreversível ou público);
 - há várias hipóteses ou fontes plausíveis para investigar ao mesmo tempo;
@@ -75,11 +75,24 @@ menos um destes sinais:
 - a outra tem uma capacidade que falta a esta.
 
 Trabalha sozinha se a tarefa for sequencial, se explicar custar mais que fazer, se todos
-precisarem dos mesmos arquivos ou se ninguém estiver disponível. Neste último caso, e havendo
-um sinal forte, avisa o usuário uma vez que outra sessão aberta ajudaria.
+precisarem dos mesmos arquivos ou se ninguém estiver ao alcance.
 
-**b) Autonomia.** *Pequeno* = uma pergunta, consulta ou revisão, para uma IA, que não edita
-nada. *Grande* = todo o resto: delegar produção ou edição, ou envolver mais de uma IA.
+*Ao alcance* [proposta]: mensagens só chegam a uma sessão que está trabalhando ou escutando
+(`bridge watch`). `bridge_status` passa a dizer o estado de cada sessão:
+
+| Estado | Significa | O que a IA faz |
+|---|---|---|
+| ativa | Trabalhou há menos de 5 minutos | Pode chamar |
+| escutando | Espera mensagens agora | Pode chamar |
+| parada | Vista nas últimas 4 horas, sem atividade recente (pode até estar fechada) | Se a ajuda valer muito, pede ao usuário, uma vez: "escreva *continue* na janela do Codex". Senão, segue sozinha |
+
+Quem participa de uma colaboração fica escutando até ela terminar, para o usuário não precisar
+cutucar ninguém no meio do caminho. Fora dela, ninguém fica escutando: seria um processo
+permanente por janela, e cada fim de espera acordaria a IA e gastaria tokens.
+
+**b) Autonomia.** *Pequeno* = perguntas, consultas ou revisões a **uma** IA, que não edita nada,
+em até **duas** trocas de ida e volta na tarefa toda. *Grande* = todo o resto: delegar produção
+ou edição, envolver mais de uma IA ou passar de duas trocas. [proposta]
 
 | Nível | Pequeno | Grande |
 |---|---|---|
@@ -109,7 +122,8 @@ Divergência que sobrar após o limite de rodadas vai para o usuário, com as du
 **d) Passagem de bastão.** Toda tarefa delegada (`bridge_task`) leva destinatário explícito
 (`assign_to`), objetivo, limites (o que não tocar), critério de pronto, `refs` e a menção ao
 "ok" do usuário, quando houve. Quem edita em paralelo pega `bridge_lock` antes. Se ninguém
-assumir em 5 minutos, a responsável cancela a tarefa e a faz sozinha.
+assumir em 5 minutos, a responsável cancela a tarefa e a faz sozinha. A responsável é sempre a
+IA que recebeu o pedido do usuário.
 
 **e) Espera e encerramento.** Como esperar sem gastar tokens em cada ferramenta; GPU e RAM
 sempre reservadas, inclusive em testes curtos. No fim, uma só IA responde ao usuário, libera
@@ -139,14 +153,14 @@ Sugestão do usuário: ele escolhe a IA que escreve o roteiro, e a skill para is
 2. Se valer e ela não for a roteirista, passa o pedido à roteirista. Sem roteirista definida,
    pergunta ao usuário. Se a escolhida não tiver sessão aberta, avisa e pergunta quem a substitui.
 3. A roteirista escreve `.agent-bridge/roteiros/<data>-<assunto>.md` (fora do Git): objetivo,
-   prioridade, partes (responsável, entrega, limites, critério de pronto), dependências,
-   pontos de conferência e quem integra. As orientações dos oito casos acompanham a skill como
-   material de consulta.
-4. O roteiro é o plano do "ok", conforme o nível de autonomia. Pedir o roteiro à roteirista
-   conta como *pequeno*.
-5. Aprovado, vira uma tarefa por parte, cada uma apontando só para o seu trecho.
-6. Quem escreveu o roteiro acompanha e integra, salvo se o roteiro disser outra coisa. A
-   resposta final ao usuário sai no chat em que ele fez o pedido.
+   prioridade, partes (responsável, entrega, limites, critério de pronto), dependências e
+   pontos de conferência. As orientações dos oito casos acompanham a skill como material de
+   consulta. Ela devolve o roteiro a quem pediu e não delega nada: seu papel termina aí, a menos
+   que o próprio roteiro lhe dê uma parte.
+4. Quem recebeu o pedido do usuário mostra o roteiro a ele e pede o "ok", conforme o nível de
+   autonomia. Pedir o roteiro à roteirista conta como *pequeno*.
+5. Aprovado, essa mesma IA cria uma tarefa por parte, cada uma apontando só para o seu trecho,
+   acompanha, integra e responde ao usuário. [proposta]
 
 ## 6. Como as IAs encontram as skills
 
@@ -173,7 +187,11 @@ Sugestão do usuário: ele escolhe a IA que escreve o roteiro, e a skill para is
   `padrao`. Trocar de formato remove as skills do anterior. [proposta]
 - `bridge_status` mostra os valores **atuais** de autonomia, roteirista e formato; o aviso inicial
   da sessão também os traz. Assim, uma mudança no painel vale já na próxima colaboração.
-- Se projeto e global tiverem formatos diferentes, vale o do projeto.
+- **Global e projeto juntos:** as ferramentas não deixam o projeto prevalecer (o Claude Code dá
+  preferência à skill global de mesmo nome; o Codex mostra as duas). Por isso, havendo instalação
+  global, vale o formato dela: `install --repo` com o mesmo formato não copia as skills, e com
+  formato diferente é recusado, explicando como trocar. `doctor` aponta o conflito quando a global
+  foi instalada depois. [proposta]
 
 Formatos gerados:
 
@@ -186,7 +204,10 @@ Formatos gerados:
 ## 8. Ajustes necessários no Nexus
 
 - **Assumir tarefa:** hoje uma segunda IA pode assumir uma tarefa que já tem dona, sem erro. Passa
-  a ser recusado, dizendo quem a tem. Quem já a tem pode repetir a chamada sem erro.
+  a ser recusado, dizendo quem a tem. `assign_to` **reserva** a tarefa: apelidos viram o id da
+  sessão na criação, destinatário inexistente é erro, e só ele pode assumi-la. Sem `assign_to`,
+  a primeira que assumir fica com ela. Repetir a chamada sendo a dona não é erro.
+- **Estado das sessões:** `bridge_status` mostra ativa, escutando ou parada, e a última atividade.
 - **Cancelar tarefa:** não existe. `bridge_task` ganha `op: "cancel"`, para quem a criou; avisa
   quem a tiver assumido, e uma tarefa cancelada não pode mais ser assumida nem entregue.
 - **Delegação que não chega:** se o aviso ao destinatário falhar, a resposta de `bridge_task` diz
@@ -202,8 +223,11 @@ Formatos gerados:
 - **Testes automáticos:** os três formatos gerados (nomes, limites, sem marcador sobrando),
   instalação, troca de formato, remoção, diagnóstico, configurações e mudanças nas tarefas.
 - **Testes com agentes:** para cada skill, cenários com a resposta de `bridge_status` simulada,
-  primeiro sem a skill e depois com ela, 3 repetições cada. São cerca de 60 execuções curtas de
-  agente, mais as repetições das que falharem. Avalia-se:
+  primeiro sem a skill e depois com ela, 3 repetições cada. São cerca de 100 execuções curtas de
+  agente: central 30, casos 48, roteiro 6, escolha 6, amostra dos outros formatos 12. Com as
+  repetições das que falharem, o **teto é 150**; se não bastar, paro e consulto o usuário. Isso
+  gasta a cota do Claude; uso um modelo mais barato onde der. Cada skill de caso tem um
+  cenário só, então variações dentro do caso ficam sem teste. Avalia-se:
   - **escolha:** só pela lista de descrições, a IA escolhe a skill certa, inclusive nenhuma;
   - **decisão:** chama quando há sinal e fica sozinha quando não há;
   - **autonomia:** respeita os três níveis, mesmo sob pressa;
