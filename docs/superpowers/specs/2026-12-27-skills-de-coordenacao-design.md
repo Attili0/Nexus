@@ -1,6 +1,6 @@
 # Design — Skills de coordenação entre agentes
 
-Data: 2026-12-27 · Status: aguardando aprovação
+Data: 2026-12-27 · Status: aprovado para planejamento
 
 Marcação: **[usuário]** = decidido pelo usuário; **[proposta]** = escolha de quem desenhou, aberta a correção.
 
