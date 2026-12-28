@@ -89,6 +89,10 @@ export function getSeenFilePath(repoRoot, sessionId) {
   return path.join(getSignalsDir(repoRoot), `${sanitizeFileSegment(sessionId)}.seen`);
 }
 
+export function getStateFilePath(repoRoot, sessionId) {
+  return path.join(getSignalsDir(repoRoot), `${sanitizeFileSegment(sessionId)}.state.json`);
+}
+
 export function sanitizeFileSegment(raw) {
   return String(raw || 'unknown').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
 }

@@ -21,6 +21,7 @@ import {
   preparePayload,
   sanitizeMsgType,
   sanitizePriority,
+  WAKE_TYPES,
 } from './protocol.mjs';
 import {
   ABANDON_CHALLENGE_GRACE_MS,
@@ -213,6 +214,9 @@ CREATE TABLE IF NOT EXISTS user_settings (
 );
 `;
 
+export const AUTONOMY_LEVELS = Object.freeze(['por_tamanho', 'livre', 'sempre_perguntar']);
+export const SCRIPT_AUTHORS = Object.freeze(['perguntar', 'claude', 'antigravity', 'codex']);
+
 export const DEFAULT_USER_SETTINGS = Object.freeze({
   availability: { from: '09:00', to: '22:00' },
   min_lead_min: 15,
@@ -221,6 +225,10 @@ export const DEFAULT_USER_SETTINGS = Object.freeze({
     { id: 'default-blocker', enabled: true, types: ['BLOCKER'], min_priority: null, teams: [], scopes: [], os_notify: true },
     { id: 'default-urgent', enabled: true, types: [], min_priority: 'urgent', teams: [], scopes: [], os_notify: true },
   ],
+  autonomy: 'por_tamanho',
+  script_author: 'perguntar',
+  listen: { claude: true, codex: true, antigravity: true },
+  wake_limit: 10,
 });
 
 const NOTIFICATION_COLUMNS = [
@@ -306,7 +314,11 @@ export class BridgeStore {
     for (const r of rows) {
       try { saved[r.key] = JSON.parse(r.value); } catch { /* ignore corrupt */ }
     }
-    return structuredClone({ ...DEFAULT_USER_SETTINGS, ...saved });
+    return structuredClone({
+      ...DEFAULT_USER_SETTINGS,
+      ...saved,
+      listen: { ...DEFAULT_USER_SETTINGS.listen, ...saved.listen },
+    });
   }
 
   setUserSettings(patch = {}) {
@@ -326,6 +338,27 @@ export class BridgeStore {
     }
     if (patch.notification_rules !== undefined && !Array.isArray(patch.notification_rules)) {
       throw settingsError('notification_rules must be an array.');
+    }
+    if (patch.autonomy !== undefined && !AUTONOMY_LEVELS.includes(patch.autonomy)) {
+      throw settingsError(`autonomy must be one of: ${AUTONOMY_LEVELS.join(', ')}.`);
+    }
+    if (patch.script_author !== undefined && !SCRIPT_AUTHORS.includes(patch.script_author)) {
+      throw settingsError(`script_author must be one of: ${SCRIPT_AUTHORS.join(', ')}.`);
+    }
+    if (patch.wake_limit !== undefined) {
+      const v = Number(patch.wake_limit);
+      if (!Number.isInteger(v) || v < 1 || v > 100) throw settingsError('wake_limit must be an integer between 1 and 100.');
+      patch = { ...patch, wake_limit: v };
+    }
+    if (patch.listen !== undefined) {
+      const engines = Object.keys(DEFAULT_USER_SETTINGS.listen);
+      if (!patch.listen || typeof patch.listen !== 'object') throw settingsError('listen must be an object.');
+      const merged = this.getUserSettings().listen;
+      for (const [engine, on] of Object.entries(patch.listen)) {
+        if (!engines.includes(engine)) throw settingsError(`listen: unknown engine "${engine}".`);
+        merged[engine] = Boolean(on);
+      }
+      patch = { ...patch, listen: merged };
     }
     const now = Date.now();
     const stmt = this.db.prepare(`
@@ -1007,22 +1040,22 @@ export class BridgeStore {
         m.created_at ASC
       LIMIT ?
     `).all(sessionId, limit);
+    let mine = rows;
 
     if (rows.length > 0) {
       const now = Date.now();
       const stmt = this.db.prepare(
         "UPDATE messages SET status = 'delivered', delivered_at = ? WHERE id = ? AND status = 'pending'",
       );
-      for (const r of rows) {
-        stmt.run(now, r.id);
-      }
+      // Outro processo (hook ou escuta) pode ter lido as mesmas linhas: só entrega quem marcou.
+      mine = rows.filter((r) => stmt.run(now, r.id).changes > 0);
     }
 
     if (effectiveRepoRoot) {
       this.syncWakeSignal(effectiveRepoRoot, sessionId);
     }
 
-    return rows;
+    return mine;
   }
 
   countPendingMessages(sessionId) {
@@ -1030,6 +1063,13 @@ export class BridgeStore {
       "SELECT COUNT(*) AS cnt FROM messages WHERE to_session = ? AND status = 'pending'",
     ).get(sessionId);
     return row ? row.cnt : 0;
+  }
+
+  /** Pendentes que pedem ação (ver WAKE_TYPES). */
+  countWakeableMessages(sessionId) {
+    return this.db.prepare(
+      `SELECT COUNT(*) AS cnt FROM messages WHERE to_session = ? AND status = 'pending' AND type IN (${WAKE_TYPES.map(() => '?').join(', ')})`,
+    ).get(sessionId, ...WAKE_TYPES).cnt;
   }
 
   findReply(replyToMsgId, toSessionId) {
@@ -1117,6 +1157,7 @@ export class BridgeStore {
       writeJsonAtomic(wakeFile, {
         session_id: sessionId,
         count: countRow ? countRow.cnt : pending.length,
+        wakeable: this.countWakeableMessages(sessionId),
         latest_id: pending[0].id,
         latest_type: pending[0].type,
         latest_priority: pending[0].priority,

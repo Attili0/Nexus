@@ -26,6 +26,26 @@ export const MSG_TYPES = Object.freeze([
   'USER_TIMEOUT',
 ]);
 
+/** Tipos que pedem ação e por isso acordam uma sessão parada; os demais esperam a próxima vez. */
+export const WAKE_TYPES = Object.freeze([
+  'TASK_DELEGATE',
+  'REVIEW_REQ',
+  'REVIEW_RES',
+  'QUESTION',
+  'ANSWER',
+  'BLOCKER',
+  'RESOURCE_HANDOFF',
+  'RESOURCE_DELAYED',
+  'RESOURCE_CHALLENGE',
+  'RESOURCE_REMINDER',
+  'USER_PREEMPTION',
+  'USER_CONFIRMED',
+  'USER_DENIED',
+  'USER_RESCHEDULED',
+  'USER_EXPIRED',
+  'USER_TIMEOUT',
+]);
+
 export const PRIORITIES = Object.freeze(['low', 'normal', 'high', 'urgent']);
 
 export const DEFAULT_MAX_INLINE_CHARS = 1200;
