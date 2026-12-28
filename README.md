@@ -1,6 +1,6 @@
 # Nexus
 
-Nexus (`agy-claude-bridge`) é uma ponte via Model Context Protocol (MCP), coordenador multi-time e escalonador global de recursos de hardware para colaboração local entre sessões do **Antigravity**, do **Claude Code** e do **Codex** (ChatGPT) — e entre essas IAs e **você**: elas podem reservar seu tempo para tarefas humanas longas, fazer perguntas e pedidos por uma central de notificações, e você confirma, nega, remarca ou responde.
+Nexus (`agy-claude-bridge`) é uma ponte via Model Context Protocol (MCP), coordenador multi-time e escalonador global de recursos de hardware para colaboração local entre sessões do **Antigravity**, do **Claude Code** e do **Codex** (ChatGPT) — e entre essas IAs e **você**: elas podem reservar seu tempo para tarefas humanas longas, fazer perguntas e pedidos por uma central de notificações, e você confirma, nega, remarca ou responde. Uma mensagem acorda a sessão parada que a recebe, e um conjunto de **skills** ensina cada IA quando vale chamar outra e como fazer isso, sem você pedir.
 
 Implementado em Node.js 24+ sem dependências externas de runtime, utilizando exclusivamente módulos nativos (`node:sqlite`, `node:http`, `node:fs`, `node:crypto` e `node:test`).
 
@@ -55,7 +55,7 @@ O Nexus resolve esses problemas com um broker local único, persistência ACID e
 
 | Módulo | Responsabilidade |
 | --- | --- |
-| [`bin/bridge.mjs`](bin/bridge.mjs) | Ponto de entrada único da CLI (`daemon`, `mcp`, `hook`, `watch`, `install`, `uninstall`, `doctor`, `hardware`, `schedule`, `reserve-user`, `cancel-reservation`, `notifications`, `respond`, `send`, `status`, `peers`, `tasks`, `locks`, `context`, `dashboard`). |
+| [`bin/bridge.mjs`](bin/bridge.mjs) | Ponto de entrada único da CLI (`daemon`, `mcp`, `hook`, `watch`, `install`, `skills`, `uninstall`, `doctor`, `hardware`, `schedule`, `reserve-user`, `cancel-reservation`, `notifications`, `respond`, `send`, `status`, `peers`, `tasks`, `locks`, `context`, `dashboard`). |
 | [`src/paths.mjs`](src/paths.mjs) | Detecção da raiz Git (incluindo *worktrees*), normalização multiplataforma Windows/Linux e manutenção de `.git/info/exclude` para `.agent-bridge/`. |
 | [`src/protocol.mjs`](src/protocol.mjs) | Formato micro-wire compacto, tipos de mensagem, offloading automático de corpos acima de 1200 caracteres e cálculo de compressão. |
 | [`src/store.mjs`](src/store.mjs) | Persistência SQLite WAL: sessões, pareamento 1:1, roteamento `team`/`cross-team`/`open-team`, FSM de tarefas, locks, blackboard versionado e reservas de hardware. |
@@ -65,6 +65,9 @@ O Nexus resolve esses problemas com um broker local único, persistência ACID e
 | [`src/client.mjs`](src/client.mjs) | Cliente RPC com inicialização sob demanda do daemon e fallback direto para SQLite em ambientes com rede local restrita. |
 | [`src/mcp-server.mjs`](src/mcp-server.mjs) | Servidor MCP stdio/HTTP expondo 9 ferramentas (incluindo `bridge_user`) e push `notifications/claude/channel`; recusa adivinhar a sessão do Codex (`AMBIGUOUS_SESSION`). |
 | [`src/hooks.mjs`](src/hooks.mjs) | Handlers de lifecycle hooks para Antigravity (protojson estrito), Claude Code e Codex (mesmo formato `hookSpecificOutput`; no Codex, os arquivos do `apply_patch` passam pela guarda de locks) com *fast-path* baseado em arquivos de sinalização. |
+| [`src/listen.mjs`](src/listen.mjs) | Escuta: espera por mensagens em uma sessão parada e a acorda, com freio de despertares seguidos. |
+| [`src/presence.mjs`](src/presence.mjs) | Estado de cada sessão (`ativa`, `escutando`, `fora`) e a linha de coordenação de `bridge_status`. |
+| [`src/skills.mjs`](src/skills.mjs) | Monta as skills nos três formatos a partir de `templates/skills/` e detecta o formato instalado. |
 | [`src/user-center.mjs`](src/user-center.mjs) | Fluxo IA → usuário: pedidos de reserva do seu tempo, perguntas e pedidos, respostas (confirmar, negar, remarcar, responder), transições por horário e regras de notificação. |
 | [`src/notifier.mjs`](src/notifier.mjs) | Plano dos avisos nativos do navegador (agregação, intervalo mínimo, não perturbe). O Nexus **não abre processos** para notificar. |
 | [`src/dashboard.mjs`](src/dashboard.mjs) | Interface web autocontida: central de notificações, monitoramento de hardware, linha do tempo Gantt (com faixa USUÁRIO), reservas do usuário e envio de mensagens cross-team/open-team. |
@@ -79,6 +82,55 @@ Cada repositório Git corresponde a um time identificado por `team_name` e `repo
 - **`team`** (padrão): tráfego estritamente isolado dentro do repositório. Com 1 sessão Antigravity e 1 sessão Claude Code, o roteamento é automático; sessões do Codex (`cdx-*`) são endereçadas pelo id. Com múltiplas sessões no mesmo repositório, a guarda `AMBIGUOUS_PEER` bloqueia envios sem alvo explícito ou pareamento via `bridge_status({ pair_with })`.
 - **`cross-team`**: entrega direcionada exclusivamente a um time específico (`target_team` ou `to: "team:<nome>"`), sem propagação para os demais repositórios ativos.
 - **`open-team`**: broadcast global para todas as sessões ativas em todos os repositórios da máquina.
+
+### Escuta: a mensagem acorda a sessão
+
+Quando uma sessão termina a vez, um hook continua esperando por mensagens. Chegando uma que pede ação (pergunta, tarefa, pedido de revisão, resposta), a sessão retoma o trabalho sozinha: você não precisa ir até a janela. Avisos comuns (`STATUS`) não acordam ninguém; são lidos na próxima vez que a sessão trabalhar.
+
+- **Claude Code**: a espera roda em segundo plano (`asyncRewake`); a janela fica livre.
+- **Codex e Antigravity**: a espera acontece dentro do hook `Stop`, e a janela mostra que está "trabalhando" enquanto escuta. No Antigravity, se você escrever, o Nexus devolve a vez em menos de um segundo.
+- **Estados** em `bridge_status`: `ativa`, `escutando` ou `fora` (fechada, ou com a escuta desligada). As skills mandam não chamar quem está `fora`.
+- **Freio**: depois de **10** despertares seguidos sem você falar com a sessão, ela para de acordar e um aviso aparece na central. Escrever para ela zera a contagem.
+- **Configuração**: no painel, em Notificações → Configurações → Coordenação entre IAs, você desliga a escuta por ferramenta e muda o limite.
+- **Sem janela** (`codex exec`, `agy -p`, scripts): defina `AGY_CLAUDE_BRIDGE_NO_LISTEN=1`; sem isso, o comando não termina enquanto escuta.
+
+Limites conhecidos: o Antigravity não escuta enquanto houver um processo em segundo plano aberto na conversa (por exemplo, um servidor de desenvolvimento). Detectar que você escreveu no Antigravity depende de uma pasta interna não documentada; se ela mudar em uma atualização, use o botão de parar antes de escrever, ou desligue a escuta dele.
+
+### Skills de coordenação
+
+O `install` coloca skills no projeto e lista cada uma, com a finalidade, em `CLAUDE.md`, `AGENTS.md` e nas regras do Antigravity, com a instrução de consultá-las **mesmo sem o usuário pedir**.
+
+| Skill | Finalidade |
+| --- | --- |
+| `nexus-coordenar` | Decidir se vale chamar outra IA, com que autonomia e como passar a tarefa |
+| `nexus-desenvolver` | Criar funcionalidades, telas, APIs ou sistemas |
+| `nexus-depurar` | Achar a causa de erro, falha intermitente ou lentidão |
+| `nexus-refatorar` | Melhorar código sem mudar o que ele faz |
+| `nexus-revisar` | Conferir código, texto, plano ou decisão já pronto |
+| `nexus-pesquisar` | Responder com fontes: artigos, documentação, comparações |
+| `nexus-seguranca` | Procurar e confirmar vulnerabilidades com autorização |
+| `nexus-experimentos` | Treinar modelos, comparar configurações e medir desempenho |
+| `nexus-conteudo` | Produzir ou avaliar vídeo, áudio, texto, imagem ou jogo |
+
+**Formatos** (`install --skills <formato>`):
+
+| Formato | O que instala | Quando escolher |
+| --- | --- | --- |
+| `padrao` | Uma central e oito por caso, curtas, que apontam para ela | Recomendado |
+| `independentes` | As mesmas nove, cada uma completa | A IA costuma não abrir a central; custa mais tokens |
+| `roteiro` | A central e `nexus-roteirizar` | Você quer que uma IA escolhida por você planeje cada trabalho dividido |
+
+Sem `--skills`, o `install` mantém o formato atual. Se houver instalação global, o formato dela vale para todos os projetos, que não recebem cópia.
+
+**Autonomia** (painel, em Coordenação entre IAs):
+
+| Nível | Consulta ou revisão a uma IA, sem edição | Delegar produção, ou chamar mais de uma |
+| --- | --- | --- |
+| **Por tamanho** (padrão) | Faz e avisa | Mostra o plano e pede "ok" |
+| **Livre** | Faz e avisa | Faz e avisa |
+| **Sempre perguntar** | Pede "ok" | Pede "ok" |
+
+As skills orientam; o Nexus não impede uma IA de ignorá-las. Os testes com agentes, com a linha de base sem skill, estão em [`tests/skills/resultados.md`](tests/skills/resultados.md).
 
 ### Escalonador global de recursos (`__machine__`)
 
@@ -146,7 +198,7 @@ Pela CLI: `bridge notifications` lista os pendentes e `bridge respond --id <n_id
 
 Servido pelo broker em `http://127.0.0.1:7899/dashboard`:
 
-- Visão **Notificações**: itens pendentes com os botões de resposta, histórico, e configurações (janela de disponibilidade, antecedência mínima, não perturbe e regras).
+- Visão **Notificações**: itens pendentes com os botões de resposta, histórico, e configurações (janela de disponibilidade, antecedência mínima, não perturbe, regras e coordenação entre IAs).
 - Visão **Máquina Global (`__machine__`)**: telemetria ao vivo com gráficos SVG (GPUs com VRAM, temperatura, potência, PIDs e alerta de uso sem reserva; CPU total e por núcleo; RAM física e orçamento reservado; rede RX/TX Mbps e disco), linha do tempo Gantt (12h/24h/48h, com faixa USUÁRIO; pedidos aguardando você aparecem tracejados), tabela de reservas, perfis de demanda por time, formulário de reserva prioritária do usuário e envio de mensagens `open-team`/`cross-team` protegidos por token CSRF efêmero e checagem de origem localhost.
 - Visão **Time / Repositório**: sessões, pareamentos, locks de arquivo, blackboard, tarefas e histórico de mensagens por repositório.
 
@@ -163,14 +215,14 @@ node "/caminho/para/Nexus/bin/bridge.mjs" install --repo "/caminho/do/projeto"
 node "/caminho/para/Nexus/bin/bridge.mjs" doctor --repo "/caminho/do/projeto"
 ```
 
-A instalação faz merge não-destrutivo em `.mcp.json`, `.claude/settings.json` e `CLAUDE.md` (Claude Code), cria o plugin nativo em `.agents/plugins/agy-claude-bridge/` (Antigravity), escreve a configuração do Codex (abaixo) e adiciona `.agent-bridge/` em `.git/info/exclude`.
+A instalação faz merge não-destrutivo em `.mcp.json`, `.claude/settings.json` e `CLAUDE.md` (Claude Code), cria o plugin nativo em `.agents/plugins/agy-claude-bridge/` (Antigravity), instala as skills em `.claude/skills/` e `.agents/skills/`, escreve a configuração do Codex (abaixo) e adiciona `.agent-bridge/` em `.git/info/exclude`.
 
 ### Codex (ChatGPT)
 
 O mesmo `install` configura o Codex:
 
 - `.codex/config.toml`: bloco marcado `# BEGIN/END AGY-CLAUDE-BRIDGE` com `[mcp_servers.agy-claude-bridge]` (`node bridge.mjs mcp --engine codex`); o resto do arquivo é preservado.
-- `.codex/hooks.json`: hooks `SessionStart`, `UserPromptSubmit`, `PreToolUse` (matcher `^apply_patch$|Edit|Write`), `PostToolUse` e `Stop`, mesclados com os seus.
+- `.codex/hooks.json`: hooks `SessionStart`, `UserPromptSubmit`, `PreToolUse` (matcher `^apply_patch$|Edit|Write`), `PostToolUse`, `Stop` e `SessionEnd`, mesclados com os seus.
 - `AGENTS.md` na raiz: bloco com as regras do protocolo.
 
 Depois de instalar, no Codex:
@@ -204,11 +256,11 @@ node "/caminho/para/Nexus/bin/bridge.mjs" uninstall --global
 
 | Ferramenta | Descrição |
 | --- | --- |
-| `bridge_status` | Registra/atualiza a sessão, define `team_name`/`gpu_requirement`, realiza pareamento 1:1 (`pair_with`) ou lista times e reservas (`scope: "machine"`). |
+| `bridge_status` | Registra/atualiza a sessão, mostra o estado de cada sessão e a linha `COORDENAÇÃO` (autonomia, roteirista, formato), define `team_name`/`gpu_requirement`, realiza pareamento 1:1 (`pair_with`) ou lista times e reservas (`scope: "machine"`). |
 | `bridge_send` | Envia mensagens nos escopos `team`, `cross-team` (`target_team`) ou `open-team` usando `refs` em vez de colar código. |
 | `bridge_ask` | Envia uma mensagem e aguarda `reply_to` de forma síncrona via *long-polling*. |
 | `bridge_inbox` | Consome mensagens pendentes da sessão (com `wait_sec` opcional). |
-| `bridge_task` | Gerencia tarefas compartilhadas (`create`, `claim`, `submit`, `review`, `list`) com notificações automáticas nas transições. |
+| `bridge_task` | Gerencia tarefas compartilhadas (`create`, `claim`, `submit`, `review`, `cancel`, `list`) com notificações automáticas nas transições. Tarefa com destinatário só pode ser assumida por ele; se a outra sessão não puder ser avisada, a resposta traz `AVISO`. |
 | `bridge_lock` | Gerencia leases de arquivo/diretório (`scope: "repo"`, aplicados em `PreToolUse`) ou mutexes globais (`scope: "global"`). |
 | `bridge_context` | Quadro chave-valor versionado por repositório (`scope: "repo"`) ou global (`scope: "global"`) com verificação otimista (`expected_version`). |
 | `bridge_resource` | Coordena hardware da máquina: `hardware`, `profile`, `reserve`, `activate`, `release`, `cancel`, `extend`, `schedule` e `sweep`. |
@@ -220,6 +272,10 @@ node "/caminho/para/Nexus/bin/bridge.mjs" uninstall --global
 # Broker e painel web
 node bin/bridge.mjs daemon --port 7899
 node bin/bridge.mjs dashboard
+
+# Skills instaladas e formato
+node bin/bridge.mjs skills --repo .
+node bin/bridge.mjs install --repo "<projeto>" --skills roteiro
 
 # Hardware e agenda global
 node bin/bridge.mjs hardware
@@ -267,7 +323,7 @@ A especificação completa do protocolo e das regras operacionais está em [PROT
 ## Testes e Verificação
 
 ```bash
-# Suíte unitária e de integração local (64 testes)
+# Suíte unitária e de integração local (101 testes)
 npm test
 
 # Simulação multi-time (3 repositórios Git simultâneos, 4 processos MCP stdio)
@@ -286,6 +342,7 @@ Variáveis de ambiente suportadas para isolamento e simulação:
 | `AGY_CLAUDE_BRIDGE_PORT` | Porta TCP do broker daemon (padrão: `7899`). |
 | `AGY_BRIDGE_GPU_COUNT` | Define explicitamente a quantidade de slots de GPU gerenciados. |
 | `AGY_BRIDGE_RAM_RESERVABLE_MB` | Sobrescreve o limite de RAM reservável em MiB. |
+| `AGY_CLAUDE_BRIDGE_NO_LISTEN` | `1` desliga a escuta neste processo; use em execuções sem janela (`codex exec`, `agy -p`). |
 | `CODEX_HOME` | Diretório de configuração do Codex usado por `install --global` (padrão: `~/.codex`). |
 
 ## Licença

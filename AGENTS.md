@@ -9,7 +9,9 @@ Este arquivo é lido pelo **Codex** (ChatGPT) e por outros agentes que seguem a 
 - Com o Nexus instalado, o servidor MCP é declarado em `.codex/config.toml` (`[mcp_servers.agy-claude-bridge]`) e os hooks em `.codex/hooks.json`; no global, em `$CODEX_HOME` (padrão `~/.codex`).
 - O Codex só carrega `.codex/` de projetos **confiáveis**, e os hooks precisam ser aprovados com **`/hooks`**. Sem isso, as ferramentas podem até aparecer, mas sem mensagens injetadas nem proteção de locks.
 - O Codex não informa o id da sessão ao servidor MCP: pegue o `cdx-…` do banner `[NEXUS BRIDGE]` e passe `session_id` em toda chamada. Com mais de uma sessão do Codex no repositório, sem ele a chamada falha com `AMBIGUOUS_SESSION`.
-- Edições por `apply_patch` passam pela guarda de locks arquivo a arquivo; o hook `Stop` não bloqueia duas vezes seguidas.
+- Edições por `apply_patch` passam pela guarda de locks arquivo a arquivo; o hook `Stop` escuta: a janela parece ocupada, e uma mensagem que pede ação retoma a sessão sozinha. Em `codex exec`, defina `AGY_CLAUDE_BRIDGE_NO_LISTEN=1`.
+- As skills `nexus-*` ensinam quando vale chamar outra IA e como. Comece por `nexus-coordenar`, mesmo sem o usuário pedir. `node bin/bridge.mjs skills` lista as instaladas.
+- Para executar comandos deste guia, use o shell; no Windows, prefira caminhos entre aspas (o caminho deste repositório tem acento).
 - Se o sandbox do Codex bloquear a rede local, o Nexus funciona mesmo assim (acesso direto ao SQLite; `watch` usa só arquivos).
 
 ## O que é este repositório
@@ -43,12 +45,13 @@ O `install` é não-destrutivo (mescla, não sobrescreve) e configura as três f
 
 | Ferramenta | O que é escrito no projeto | Passo manual depois |
 | --- | --- | --- |
-| Claude Code | `.mcp.json`, `.claude/settings.json` (hooks), bloco no `CLAUDE.md` | Reiniciar a sessão e aprovar o servidor MCP `agy-claude-bridge` |
-| Antigravity | plugin em `.agents/plugins/agy-claude-bridge/` | Reabrir o projeto no Antigravity |
-| Codex | `.codex/config.toml`, `.codex/hooks.json`, bloco no `AGENTS.md` | Marcar o projeto como **confiável** e aprovar os hooks com **`/hooks`** |
+| Claude Code | `.mcp.json`, `.claude/settings.json` (hooks), `.claude/skills/nexus-*`, bloco no `CLAUDE.md` | Reiniciar a sessão e aprovar o servidor MCP `agy-claude-bridge` |
+| Antigravity | plugin em `.agents/plugins/agy-claude-bridge/`, `.agents/skills/nexus-*` | Reabrir o projeto no Antigravity |
+| Codex | `.codex/config.toml`, `.codex/hooks.json`, `.agents/skills/nexus-*`, bloco no `AGENTS.md` | Marcar o projeto como **confiável** e aprovar os hooks com **`/hooks`** |
 
 Também adiciona `.agent-bridge/` ao `.git/info/exclude` do projeto. Os blocos em `CLAUDE.md`/`AGENTS.md` ficam entre marcadores `AGY-CLAUDE-BRIDGE`; não edite dentro deles (o próximo `install` reescreve).
 
+- **Formato das skills:** `--skills padrao` (central e por caso), `independentes` ou `roteiro` (uma IA escolhida pelo usuário escreve o plano). Sem a opção, mantém o atual; a instalação global manda nos projetos. Detalhes no `README.md`.
 - **Global** (todas as sessões do usuário): `install --global` / `doctor --global`. Escreve em `~/.claude`, `~/.claude.json`, `~/.gemini/config/plugins/` e no diretório do Codex (`$CODEX_HOME`, padrão `~/.codex`), sempre com backup `.bak`.
 - **Remover:** `uninstall --repo "<caminho>"` ou `uninstall --global`.
 - Antes de instalar em um projeto do usuário, diga a ele quais arquivos serão alterados.
@@ -81,6 +84,10 @@ node bin/bridge.mjs respond --id <n_id> --cancel      # cancela uma reserva já 
 
 - Pedidos de tempo do usuário respeitam a janela de disponibilidade (padrão 09:00–22:00) e a antecedência mínima (15 min); ajuste no painel, em Notificações → Configurações.
 - Estados de uma reserva do usuário: `pending_user → scheduled → in_use → completed`, ou `denied`, `expired`, `cancelled`.
+
+### Ajustar como as IAs se coordenam
+
+No painel, em Notificações → Configurações → Coordenação entre IAs: nível de **autonomia** (por tamanho, livre, sempre perguntar), quem escreve o **roteiro**, quais ferramentas **acordam com mensagens** e depois de quantos despertares seguidos parar (padrão 10). Mude só quando o usuário pedir.
 
 ### Reservar a máquina para o usuário (jogo, edição, uso pessoal)
 
@@ -121,12 +128,13 @@ Se as ferramentas `bridge_*` aparecem para você, este projeto (ou o global) já
 - **Ponteiros, não conteúdo:** mande `refs` (`arquivo:linha`, `git:HEAD~1..HEAD`) em vez de colar arquivos ou diffs. `summary` em uma linha, `action` clara. Corpos acima de 1200 caracteres vão para `.agent-bridge/artifacts/`.
 - **Responder:** sempre com `reply_to: "<msg_id>"`. Pergunta rápida a outra IA: `bridge_ask`.
 - **Editar em paralelo:** pegue `bridge_lock` antes; o hook bloqueia edições em arquivos com lock de outra sessão.
-- **Hardware:** sem reserva, sem GPU (exceto testes curtos). Ciclo `bridge_resource` `reserve` → `activate` (use o `CUDA_VISIBLE_DEVICES` retornado) → `release` logo ao terminar. Reserve RAM grande sempre. Nunca encerre processos de outro time. Ao receber `USER_PREEMPTION`, salve o progresso e libere.
+- **Hardware:** sem reserva, sem GPU, inclusive em testes curtos. Ciclo `bridge_resource` `reserve` → `activate` (use o `CUDA_VISIBLE_DEVICES` retornado) → `release` logo ao terminar. Reserve RAM grande sempre. Nunca encerre processos de outro time. Ao receber `USER_PREEMPTION`, salve o progresso e libere.
 - **Falar com o usuário:** `bridge_user`:
   - `reserve` — pede tempo dele para trabalho humano longo (`summary`, `action`, `refs`, `duration_min`). **Nunca presuma confirmação**: espere `USER_CONFIRMED`, `USER_RESCHEDULED` ou `USER_DENIED`. Você não altera o horário dele.
   - `ask` — pergunta (com `wait_sec` opcional); `request` — ação que só ele pode fazer.
   - Se ele responder no seu próprio chat, registre com `op: "resolve"` (`notification_id`, `answer_summary`). Se não precisar mais, `op: "cancel"`.
-- **Esperar sem gastar tokens:** rode em background `node bin/bridge.mjs watch --session "<seu id>"`; ele sai quando chega mensagem.
+- **Esperar sem gastar tokens:** encerre a vez; uma mensagem que pede ação acorda você. Nunca peça ao usuário para levar recado à outra janela. Só se a escuta estiver desligada, rode em background `node bin/bridge.mjs watch --session "<seu id>"`.
+- **Quem chamar:** `bridge_status` mostra cada sessão como `ativa`, `escutando` ou `fora`. Não chame quem está `fora`.
 
 As 9 ferramentas: `bridge_status`, `bridge_send`, `bridge_ask`, `bridge_inbox`, `bridge_task`, `bridge_lock`, `bridge_context`, `bridge_resource`, `bridge_user`. Detalhes em `README.md` e `PROTOCOL.md`.
 
@@ -142,6 +150,8 @@ As 9 ferramentas: `bridge_status`, `bridge_send`, `bridge_ask`, `bridge_inbox`, 
 | Rede local bloqueada (sandbox) | Nada a fazer: o cliente cai para acesso direto ao SQLite. `watch` funciona só com arquivos. |
 | Antivírus reclama de `node.exe` | O Nexus não abre processos para notificar. O único processo externo é a telemetria (`nvidia-smi` e afins, a cada poucos segundos, enquanto o daemon roda). |
 | Sem aviso do sistema | O painel precisa estar aberto numa aba e com "Ativar avisos" permitido; o "não perturbe" também silencia. |
+| Outra sessão não acorda | Veja o estado em `bridge_status`. `fora`: janela fechada, escuta desligada no painel, hooks não aprovados (Codex) ou projeto não reaberto após o `install`. Pode ser o freio: há um alerta na central, e escrever para a sessão o zera. |
+| `codex exec` ou `agy -p` não termina | Está escutando: defina `AGY_CLAUDE_BRIDGE_NO_LISTEN=1`. |
 | Isolar testes do banco real | `AGY_CLAUDE_BRIDGE_HOME=<pasta temporária>`. |
 
 Estado em disco: global em `~/.agy-claude-bridge/` (`bridge.db`, `daemon.json`); por projeto em `<projeto>/.agent-bridge/` (sinais, `locks.json`, artefatos). Apagar esses arquivos apaga histórico, reservas e notificações — pergunte antes.
@@ -150,12 +160,13 @@ Estado em disco: global em `~/.agy-claude-bridge/` (`bridge.db`, `daemon.json`);
 
 Secundário, mas quando acontecer:
 
-- `npm test` (64 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
+- `npm test` (101 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
 - **Zero dependências:** só módulos nativos do Node. Módulos ES (`.mjs`), sem build, sem lint.
-- Mapa rápido: `bin/bridge.mjs` (CLI), `src/store.mjs` (SQLite, roteamento, reservas), `src/daemon.mjs` (HTTP, RPC, SSE, painel), `src/mcp-server.mjs` (ferramentas MCP), `src/hooks.mjs` (hooks das três ferramentas), `src/user-center.mjs` (fluxo IA → usuário), `src/resources.mjs` (agenda), `src/hardware.mjs` (telemetria), `src/installer.mjs`, `src/dashboard.mjs`, `templates/` (regra e skill instaladas nos projetos).
+- Mapa rápido: `bin/bridge.mjs` (CLI), `src/store.mjs` (SQLite, roteamento, reservas), `src/daemon.mjs` (HTTP, RPC, SSE, painel), `src/mcp-server.mjs` (ferramentas MCP), `src/hooks.mjs` (hooks das três ferramentas), `src/user-center.mjs` (fluxo IA → usuário), `src/resources.mjs` (agenda), `src/hardware.mjs` (telemetria), `src/listen.mjs` (escuta), `src/presence.mjs` (estado das sessões), `src/skills.mjs` (monta as skills), `src/protocol.mjs` (tipos e formato das mensagens), `src/client.mjs` (RPC com queda para SQLite), `src/notifier.mjs` (avisos do navegador), `src/paths.mjs`, `src/installer.mjs`, `src/dashboard.mjs`, `templates/` (regra e skills instaladas nos projetos).
+- **Skills** (`templates/skills/`): fonte única dos três formatos; não edite as cópias instaladas. Mudou o texto? Rode de novo o cenário correspondente de `tests/skills/cenarios.md` e registre em `resultados.md`.
 - Hooks precisam ser rápidos e **falhar aberto** (nunca travar o editor). Caminhos normalizados para POSIX.
 - **Nunca abra processos para notificar** (um PowerShell oculto já foi bloqueado pelo antivírus do usuário como malicioso). Avisos só pelo navegador.
 - `src/dashboard.mjs`: o `<script>` fica dentro de um template literal — escreva `\\'`, não `\'`. Há teste que faz parse do script.
 - O documento antigo de agendamento de GPUs que inspirou o agendador **não deve ser mencionado** em lugar nenhum (código, docs, testes).
 - Docs (`README.md`, `PROTOCOL.md`, templates) em português; mantenha o README atualizado a cada mudança de comportamento.
-- Rodar `install --repo .` neste próprio repositório acrescenta blocos `AGY-CLAUDE-BRIDGE` a este arquivo e ao `AGENTS.md`; preserve-os.
+- Rodar `install --repo .` neste próprio repositório acrescenta blocos `AGY-CLAUDE-BRIDGE` ao `CLAUDE.md` e ao `AGENTS.md`; preserve-os.

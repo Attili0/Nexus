@@ -1,6 +1,6 @@
 # Nexus Bridge — Protocolo de Comunicação, Times e Recursos da Máquina
 
-Este documento detalha o protocolo micro-wire, os **3 escopos de mensageria** (`team`, `cross-team`, `open-team`), o **agendador global de hardware (`__machine__`)**, a **prioridade do usuário**, o **usuário como recurso** e a **central de notificações**. Engines suportadas: Antigravity (`agy-*`), Claude Code (`cc-*`), Codex (`cdx-*`) e CLI.
+Este documento detalha o protocolo micro-wire, os **3 escopos de mensageria** (`team`, `cross-team`, `open-team`), o **agendador global de hardware (`__machine__`)**, a **prioridade do usuário**, o **usuário como recurso** a **central de notificações** e a **coordenação entre sessões** (escuta, presença e tarefas). Engines suportadas: Antigravity (`agy-*`), Claude Code (`cc-*`), Codex (`cdx-*`) e CLI.
 
 ## 1. Escopos de Mensageria
 
@@ -82,3 +82,20 @@ scheduled/in_use ──usuário ou IA cancela──► cancelled
 - **Não perturbe** (`quiet_hours`, padrão desligado `23:00–08:00`): suprime avisos e bloqueia pedidos de IA no intervalo.
 - **Aviso nativo**: feito pelo navegador (Notification API) a partir do painel aberto; no máximo um a cada 5 s, agregando. `os_notified_at` marca o que já foi anunciado (`POST /api/ui/notifications/mark-notified`). O broker não abre processos para notificar.
 - **Endpoints**: `GET /api/notifications?status=pending|all` (inclui `to_notify` e `quiet_now`), `GET /api/notification-settings`, e com CSRF: `POST /api/ui/notifications/respond`, `POST /api/ui/notifications/mark-notified`, `POST /api/ui/notification-settings`. Eventos SSE `notification` passam para todos os clientes.
+
+## 7. Escuta, Presença e Freio
+
+- Cada sessão tem `.agent-bridge/signals/<id>.state.json`: `state` (`active`, `listening`, `idle`), `token` (a escuta mais nova substitui a anterior), `wakes` e `braked`.
+- **Presença**: `ativa` (houve atividade nos últimos 10 min), `escutando` (a escuta renovou o estado nos últimos 45 s) ou `fora`.
+- Só **mensagens que pedem ação** acordam (`WAKE_TYPES` em `src/protocol.mjs`); as demais esperam a próxima atividade. Cada mensagem é entregue uma vez, mesmo com dois processos lendo ao mesmo tempo.
+- **Como acorda**: Claude Code, hook `Stop`/`SessionStart` com `asyncRewake`, código 2 e texto em stderr; Codex, `Stop` com `{"decision":"block","reason":…}`; Antigravity, `Stop` com `{"decision":"continue","reason":…}`.
+- A escuta termina se a sessão fechar (`SessionEnd`, ou o processo pai deixar de existir), se outra escuta a substituir, se for desligada nas configurações ou após 24 h.
+- **Freio** (`wake_limit`, padrão 10, de 1 a 100): atingido o limite, a sessão não acorda mais, a mensagem fica na caixa e a central recebe um alerta. Uma mensagem do usuário à sessão zera a contagem.
+- Configurações: `listen.{claude,codex,antigravity}`, `wake_limit`, `autonomy` (`por_tamanho`, `livre`, `sempre_perguntar`) e `script_author` (`perguntar`, `claude`, `codex`, `antigravity`).
+
+## 8. Tarefas entre IAs
+
+- Com `assign_to`, só a destinatária assume (`TASK_RESERVED` para as outras) e só ela entrega (`TASK_NOT_OWNER`). Uma destinatária que não existe é recusada na criação.
+- `cancel` encerra uma tarefa e avisa quem estava com ela; tarefa encerrada não aceita novas transições.
+- Se o aviso não puder ser entregue, a tarefa é criada e a resposta traz `AVISO: ninguém foi avisado`.
+- Quem delegou cancela e segue sozinho se ninguém assumir em 5 minutos (orientação da skill `nexus-coordenar`; o Nexus não cancela por conta própria).
