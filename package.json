@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "node ./bin/bridge.mjs daemon",
-    "test": "node --test tests/protocol.test.mjs tests/store-broker.test.mjs tests/mcp-e2e.test.mjs tests/hooks-e2e.test.mjs tests/resources-multiteam.test.mjs tests/user-resource.test.mjs tests/notifications.test.mjs tests/codex.test.mjs tests/listen.test.mjs tests/tasks.test.mjs",
+    "test": "node --test tests/protocol.test.mjs tests/store-broker.test.mjs tests/mcp-e2e.test.mjs tests/hooks-e2e.test.mjs tests/resources-multiteam.test.mjs tests/user-resource.test.mjs tests/notifications.test.mjs tests/codex.test.mjs tests/listen.test.mjs tests/tasks.test.mjs tests/skills.test.mjs",
     "sim": "node ./tests/docker-simulation.mjs"
   },
   "keywords": [
