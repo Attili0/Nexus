@@ -98,17 +98,17 @@ export const MCP_TOOLS = [
   },
   {
     name: 'bridge_task',
-    description: 'Manage shared task lifecycle (create, claim, submit, review, list) with automatic peer notification.',
+    description: 'Shared tasks (create, claim, submit, review, cancel, list) with automatic peer notification. assign_to reserves the task: only that session can claim it. Only the creator can cancel.',
     inputSchema: {
       type: 'object',
       required: ['op'],
       properties: {
-        op: { type: 'string', enum: ['create', 'claim', 'submit', 'review', 'list'] },
+        op: { type: 'string', enum: ['create', 'claim', 'submit', 'review', 'cancel', 'list'] },
         task_id: { type: 'string' },
         title: { type: 'string' },
         spec: { type: 'string' },
         refs: { type: 'array', items: { type: 'string' } },
-        assign_to: { type: 'string' },
+        assign_to: { type: 'string', description: 'Session id, alias or engine (claude, antigravity, codex).' },
         target_team: { type: 'string' },
         verdict: { type: 'string', enum: ['approved', 'changes_requested'] },
         notes: { type: 'string' },
@@ -203,6 +203,11 @@ export const MCP_TOOLS = [
 ];
 
 const USER_KIND_LABEL = { reservation_request: 'RESERVA', question: 'PERGUNTA', request: 'PEDIDO', reminder: 'LEMBRETE', alert: 'ALERTA' };
+
+/** Aviso que não chegou precisa ser dito: senão a IA espera por quem nunca soube da tarefa. */
+function undelivered(out) {
+  return out.notifyError ? ` AVISO: ninguém foi avisado (${out.notifyError})` : '';
+}
 
 function formatUserItem(n) {
   const res = n.reservation;
@@ -425,7 +430,7 @@ export function createMcpHandler({
               targetTeam: args.target_team || null,
             });
             const notified = out.notification?.to_session || (out.notification?.sent ? `${out.notification.sent.length} peers` : null);
-            return `TASK_CREATED #${out.task.id} [${out.task.status}] "${out.task.title}"${notified ? ` notified=${notified}` : ''}`;
+            return `TASK_CREATED #${out.task.id} [${out.task.status}] "${out.task.title}"${notified ? ` notified=${notified}` : ''}${undelivered(out)}`;
           }
           case 'claim': {
             const out = await client.call('task_claim', {
@@ -442,7 +447,7 @@ export function createMcpHandler({
               notes: args.notes,
               refs: args.refs,
             });
-            return `TASK_SUBMITTED #${out.task.id} status=${out.task.status}${out.notification ? ` notified=${out.notification.to_session}` : ''}`;
+            return `TASK_SUBMITTED #${out.task.id} status=${out.task.status}${out.notification ? ` notified=${out.notification.to_session}` : ''}${undelivered(out)}`;
           }
           case 'review': {
             const out = await client.call('task_review', {
@@ -453,7 +458,16 @@ export function createMcpHandler({
               notes: args.notes,
               refs: args.refs,
             });
-            return `TASK_REVIEWED #${out.task.id} verdict=${out.task.status}${out.notification ? ` notified=${out.notification.to_session}` : ''}`;
+            return `TASK_REVIEWED #${out.task.id} verdict=${out.task.status}${out.notification ? ` notified=${out.notification.to_session}` : ''}${undelivered(out)}`;
+          }
+          case 'cancel': {
+            const out = await client.call('task_cancel', {
+              repoPath: repo.repoRoot,
+              taskId: args.task_id,
+              sessionId: session.id,
+              notes: args.notes,
+            });
+            return `TASK_CANCELLED #${out.task.id}${out.notification ? ` notified=${out.notification.to_session}` : ''}${undelivered(out)}`;
           }
           case 'list': {
             const out = await client.call('task_list', {

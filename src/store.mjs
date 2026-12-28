@@ -263,6 +263,14 @@ function userResourceReadonly(res) {
   return err;
 }
 
+const CLOSED_TASK_STATUSES = ['approved', 'cancelled'];
+
+function taskError(code, detail) {
+  const err = new Error(`${code}: ${detail}`);
+  err.code = code;
+  return err;
+}
+
 function hydrateNotification(row) {
   if (!row) return null;
   return { ...row, refs: safeParseArray(row.refs_json) };
@@ -813,7 +821,7 @@ export class BridgeStore {
     }
 
     // Exact ID or alias inside same repo first; if absent, allow direct cross-team session ID lookup
-    if (raw && !['paired', 'peer', 'auto', 'antigravity', 'agy', 'claude', 'cc'].includes(lower)) {
+    if (raw && !['paired', 'peer', 'auto', 'antigravity', 'agy', 'claude', 'cc', 'codex', 'cdx'].includes(lower)) {
       const found = this.findSessionByAliasOrId(repoKey, raw);
       if (found) return { targets: [found], broadcast: false, scope: 'team' };
 
@@ -841,6 +849,7 @@ export class BridgeStore {
     let targetEngine = null;
     if (lower === 'antigravity' || lower === 'agy') targetEngine = 'antigravity';
     else if (lower === 'claude' || lower === 'cc') targetEngine = 'claude';
+    else if (lower === 'codex' || lower === 'cdx') targetEngine = 'codex';
     else if (fromSession.engine === 'antigravity') targetEngine = 'claude';
     else if (fromSession.engine === 'claude') targetEngine = 'antigravity';
 
@@ -848,7 +857,7 @@ export class BridgeStore {
       ? others.filter((s) => s.engine === targetEngine)
       : others;
 
-    if (candidates.length === 0 && !['antigravity', 'agy', 'claude', 'cc'].includes(lower)) {
+    if (candidates.length === 0 && !['antigravity', 'agy', 'claude', 'cc', 'codex', 'cdx'].includes(lower)) {
       candidates = others;
     }
 
@@ -1730,6 +1739,8 @@ export class BridgeStore {
     const id = generateId('t');
     const now = Date.now();
     const cleanRefs = normalizeRefs(refs);
+    // Resolve antes de gravar: destinatário inexistente é erro e não deixa tarefa órfã.
+    const { assignee, broadcastTo } = this._resolveAssignee(repoKey, createdBy, assignTo, targetTeam);
 
     this.db.prepare(`
       INSERT INTO tasks (
@@ -1742,7 +1753,7 @@ export class BridgeStore {
       String(spec || '').trim(),
       JSON.stringify(cleanRefs),
       createdBy,
-      assignTo || null,
+      assignee,
       createdBy,
       now,
       now,
@@ -1750,12 +1761,13 @@ export class BridgeStore {
 
     const task = this.getTask(id);
     let notification = null;
-    if (autoNotify && repoPath) {
+    let notifyError = null;
+    if (autoNotify && repoPath && assignee !== createdBy) {
       try {
         notification = this.sendMessage({
           repoPath,
           fromSessionId: createdBy,
-          to: assignTo || (targetTeam ? `team:${targetTeam}` : 'peer'),
+          to: assignee || broadcastTo || (targetTeam ? `team:${targetTeam}` : 'peer'),
           scope: targetTeam ? 'cross-team' : 'team',
           targetTeam,
           type: 'TASK_DELEGATE',
@@ -1766,9 +1778,48 @@ export class BridgeStore {
           body: task.spec,
           action: `Claim with bridge_task({ op: "claim", task_id: "${id}" }) and execute`,
         });
-      } catch { /* peer may not be online yet */ }
+        if (notification.broadcast && notification.sent.length === 0) notifyError = 'NO_PEER: nenhuma outra sessão aberta.';
+      } catch (err) {
+        notifyError = err.message;
+      }
     }
-    return { task, notification };
+    return { task, notification, notifyError };
+  }
+
+  /** Destinatário de uma tarefa: id da sessão que a reserva, ou aviso geral sem reserva. */
+  _resolveAssignee(repoKey, createdBy, assignTo, targetTeam) {
+    const spec = String(assignTo || '').trim();
+    if (!spec) return { assignee: null, broadcastTo: null };
+    const creator = this.getSession(createdBy) || { id: createdBy, engine: 'cli', paired_with: null };
+    if (spec === createdBy || (creator.alias && spec.toLowerCase() === creator.alias.toLowerCase())) {
+      return { assignee: createdBy, broadcastTo: null };
+    }
+    const resolved = this.resolveRecipients(repoKey, creator, spec, { scope: targetTeam ? 'cross-team' : null, targetTeam });
+    if (resolved.broadcast) return { assignee: null, broadcastTo: spec };
+    return { assignee: resolved.targets[0].id, broadcastTo: null };
+  }
+
+  /**
+   * A quem a tarefa pertence, do ponto de vista de `sessionId`: 'mine', 'other' ou 'free'.
+   * Bancos antigos guardavam texto livre (apelido ou nome da ferramenta) em `assigned_to`.
+   */
+  _taskOwnership(task, sessionId) {
+    const owner = task.assigned_to;
+    if (!owner) return 'free';
+    if (owner === sessionId) return 'mine';
+    if (this.getSession(owner)) return 'other';
+    const key = owner.toLowerCase();
+    const me = this.getSession(sessionId);
+    if (me && [me.alias?.toLowerCase(), me.engine].includes(key)) return 'mine';
+    const someone = this.listSessions(task.repo_key, { activeOnly: false })
+      .some((s) => [s.alias?.toLowerCase(), s.engine].includes(key));
+    return someone ? 'other' : 'free';
+  }
+
+  _assertTaskOpen(task) {
+    if (CLOSED_TASK_STATUSES.includes(task.status)) {
+      throw taskError('TASK_CLOSED', `#${task.id} já está ${task.status === 'approved' ? 'aprovada' : 'cancelada'}.`);
+    }
   }
 
   getTask(taskId) {
@@ -1789,16 +1840,27 @@ export class BridgeStore {
   claimTask({ taskId, sessionId }) {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`Task "${taskId}" not found.`);
-    const now = Date.now();
-    this.db.prepare(
-      "UPDATE tasks SET status = 'claimed', assigned_to = ?, updated_at = ? WHERE id = ?",
-    ).run(sessionId, now, taskId);
-    return this.getTask(taskId);
+    this._assertTaskOpen(task);
+    if (this._taskOwnership(task, sessionId) === 'other') {
+      throw task.status === 'open'
+        ? taskError('TASK_RESERVED', `#${taskId} está reservada para ${task.assigned_to}.`)
+        : taskError('TASK_TAKEN', `#${taskId} já está com ${task.assigned_to}.`);
+    }
+    if (task.status === 'in_review') return task; // já entregue por esta sessão
+    // Só vale se ninguém mexeu na tarefa desde a leitura acima (outra IA pode assumir ao mesmo tempo).
+    const changed = this.db.prepare(
+      "UPDATE tasks SET status = 'claimed', assigned_to = ?, updated_at = ? WHERE id = ? AND status = ? AND assigned_to IS ?",
+    ).run(sessionId, Date.now(), taskId, task.status, task.assigned_to).changes;
+    return changed ? this.getTask(taskId) : this.claimTask({ taskId, sessionId });
   }
 
   submitTask({ taskId, sessionId, notes = '', refs = [], repoPath = null, autoNotify = true }) {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`Task "${taskId}" not found.`);
+    this._assertTaskOpen(task);
+    if (this._taskOwnership(task, sessionId) === 'other') {
+      throw taskError('TASK_NOT_OWNER', `#${taskId} está com ${task.assigned_to}; só ela pode entregar.`);
+    }
     const now = Date.now();
     const mergedRefs = refs && refs.length > 0 ? normalizeRefs(refs) : safeParseArray(task.refs_json);
 
@@ -1808,6 +1870,7 @@ export class BridgeStore {
 
     const updated = this.getTask(taskId);
     let notification = null;
+    let notifyError = null;
     if (autoNotify && repoPath) {
       try {
         const target = task.reviewer && task.reviewer !== sessionId ? task.reviewer : (task.created_by !== sessionId ? task.created_by : 'peer');
@@ -1823,14 +1886,17 @@ export class BridgeStore {
           body: notes,
           action: `Review refs and call bridge_task({ op: "review", task_id: "${taskId}", verdict: "approved"|"changes_requested", notes: "..." })`,
         });
-      } catch { /* non-fatal */ }
+      } catch (err) {
+        notifyError = err.message;
+      }
     }
-    return { task: updated, notification };
+    return { task: updated, notification, notifyError };
   }
 
   reviewTask({ taskId, sessionId, verdict, notes = '', refs = [], repoPath = null, autoNotify = true }) {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`Task "${taskId}" not found.`);
+    if (task.status === 'cancelled') this._assertTaskOpen(task);
     const cleanVerdict = verdict === 'approved' ? 'approved' : 'changes_requested';
     const now = Date.now();
 
@@ -1840,6 +1906,7 @@ export class BridgeStore {
 
     const updated = this.getTask(taskId);
     let notification = null;
+    let notifyError = null;
     if (autoNotify && repoPath) {
       try {
         const target = task.assigned_to && task.assigned_to !== sessionId ? task.assigned_to : 'peer';
@@ -1857,9 +1924,45 @@ export class BridgeStore {
             ? 'Release any held locks and proceed to next task'
             : 'Address review notes and resubmit task',
         });
-      } catch { /* non-fatal */ }
+      } catch (err) {
+        notifyError = err.message;
+      }
     }
-    return { task: updated, notification };
+    return { task: updated, notification, notifyError };
+  }
+
+  /** Cancela uma tarefa em aberto. Só quem a criou (ou o usuário) pode; avisa quem estava com ela. */
+  cancelTask({ taskId, sessionId, notes = '', repoPath = null }) {
+    const task = this.getTask(taskId);
+    if (!task) throw new Error(`Task "${taskId}" not found.`);
+    if (sessionId !== task.created_by && sessionId !== 'user-owner') {
+      throw taskError('TASK_NOT_OWNER', `#${taskId} foi criada por ${task.created_by}; só ela pode cancelar.`);
+    }
+    if (task.status === 'cancelled') return { task, notification: null, notifyError: null };
+    this._assertTaskOpen(task);
+    this.db.prepare("UPDATE tasks SET status = 'cancelled', review_notes = COALESCE(?, review_notes), updated_at = ? WHERE id = ?")
+      .run(notes || null, Date.now(), taskId);
+
+    let notification = null;
+    let notifyError = null;
+    if (repoPath && task.assigned_to && task.assigned_to !== sessionId) {
+      try {
+        notification = this.sendMessage({
+          repoPath,
+          fromSessionId: sessionId,
+          to: task.assigned_to,
+          type: 'BLOCKER',
+          priority: 'high',
+          taskId,
+          summary: `Tarefa #${taskId} cancelada: ${task.title}`,
+          body: notes,
+          action: 'Pare o trabalho nela e libere locks e reservas ligados a ela',
+        });
+      } catch (err) {
+        notifyError = err.message;
+      }
+    }
+    return { task: this.getTask(taskId), notification, notifyError };
   }
 
   // ---------------------------------------------------------------------------

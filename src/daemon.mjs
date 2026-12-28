@@ -335,6 +335,19 @@ export function executeBridgeAction(store, action, params = {}, emitEvent = null
       return out;
     }
 
+    case 'task_cancel': {
+      const repo = resolveRepoInfo(params.repoPath || process.cwd());
+      const out = store.cancelTask({
+        taskId: params.taskId,
+        sessionId: params.sessionId,
+        notes: params.notes,
+        repoPath: repo.repoRoot,
+      });
+      notify('task', { repo_key: out.task.repo_key, task_id: out.task.id, status: out.task.status });
+      if (out.notification) notify('message', out.notification);
+      return out;
+    }
+
     case 'task_list': {
       const repo = params.repoKey ? { repoKey: params.repoKey } : resolveRepoInfo(params.repoPath || process.cwd());
       return { tasks: store.listTasks(repo.repoKey, { status: params.status, limit: params.limit || 30 }) };
