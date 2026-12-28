@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { outdatedDaemon } from './daemon.mjs';
-import { ensureDir, ensureGitExclude, resolveRepoInfo, toCommandPath } from './paths.mjs';
+import { ensureDir, ensureGitExclude, resolveRepoInfo, toCommandPath, VERSION } from './paths.mjs';
 import { assertSkillFormat, buildSkills, detectSkillFormat, listSkills, removeNexusSkills, renderCatalog, takenSkillPaths, writeSkills } from './skills.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -310,7 +310,7 @@ function writeAntigravityPlugin(pluginDir, bridgeBin, ruleText) {
   writeJsonPretty(path.join(pluginDir, 'plugin.json'), {
     name: PLUGIN_NAME,
     displayName: 'Nexus Bridge (Antigravity <-> Claude Code)',
-    version: '1.0.0',
+    version: VERSION,
     description: 'High-efficiency bidirectional MCP bridge, reactive hook injector, and file-lease guard connecting Antigravity and Claude Code on local repositories.',
   });
 

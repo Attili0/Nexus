@@ -1,6 +1,6 @@
 # Nexus Bridge — Protocolo de Comunicação, Times e Recursos da Máquina
 
-Este documento detalha o protocolo micro-wire, os **3 escopos de mensageria** (`team`, `cross-team`, `open-team`), o **agendador global de hardware (`__machine__`)**, a **prioridade do usuário**, o **usuário como recurso** a **central de notificações** e a **coordenação entre sessões** (escuta, presença e tarefas). Engines suportadas: Antigravity (`agy-*`), Claude Code (`cc-*`), Codex (`cdx-*`) e CLI.
+Este documento detalha o protocolo micro-wire, os **3 escopos de mensageria** (`team`, `cross-team`, `open-team`), o **agendador global de hardware (`__machine__`)**, a **prioridade do usuário**, o **usuário como recurso**, a **central de notificações** e a **coordenação entre sessões** (escuta, presença e tarefas). Engines suportadas: Antigravity (`agy-*`), Claude Code (`cc-*`), Codex (`cdx-*`) e CLI.
 
 ## 1. Escopos de Mensageria
 
@@ -96,7 +96,7 @@ scheduled/in_use ──usuário ou IA cancela──► cancelled
 ## 8. Tarefas entre IAs
 
 - Com `assign_to`, só a destinatária assume (`TASK_RESERVED` para as outras) e só ela entrega (`TASK_NOT_OWNER`). Uma destinatária que não existe é recusada na criação.
-- `cancel` encerra uma tarefa e avisa quem estava com ela; tarefa encerrada não aceita novas transições.
+- `cancel` encerra uma tarefa e avisa quem estava com ela; tarefa cancelada não aceita novas transições.
 - Se o aviso não puder ser entregue, a tarefa é criada e a resposta traz `AVISO: ninguém foi avisado`.
 - Tarefa delegada e não assumida em 5 minutos: o daemon manda um `TASK_UPDATE` a quem criou, uma vez. Quem criou cancela e segue sozinho; o Nexus não cancela por conta própria.
 - O cancelamento chega à dona como `TASK_UPDATE`, que acorda a sessão e não vira alerta para o usuário.

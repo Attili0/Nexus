@@ -5,6 +5,8 @@ import crypto from 'node:crypto';
 
 export const BRIDGE_DIR_NAME = '.agent-bridge';
 export const DEFAULT_PORT = 7899;
+/** Versão do Nexus. A única fonte é o `package.json`. */
+export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 /**
  * Normalize a filesystem path to forward slashes without trailing slash.

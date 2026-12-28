@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DAEMON_API, outdatedDaemon, startDaemon, stopOutdatedDaemon } from '../src/daemon.mjs';
-import { runDoctor } from '../src/installer.mjs';
+import { installRepo, runDoctor } from '../src/installer.mjs';
+import { createMcpHandler } from '../src/mcp-server.mjs';
 
 process.env.AGY_CLAUDE_BRIDGE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-version-'));
 const infoPath = path.join(process.env.AGY_CLAUDE_BRIDGE_HOME, 'daemon.json');
@@ -52,4 +53,14 @@ test('processo que apenas herdou o número do daemon não é encerrado', async (
   assert.ok(port);
   child.kill();
   other.close();
+});
+
+test('a versão vem do package.json no servidor MCP e no plugin do Antigravity', async () => {
+  const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const res = await createMcpHandler({ client: {} }).handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+  assert.equal(res.result.serverInfo.version, version);
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-version-repo-'));
+  installRepo(repo, { homeDir: process.env.AGY_CLAUDE_BRIDGE_HOME });
+  const plugin = path.join(repo, '.agents', 'plugins', 'agy-claude-bridge', 'plugin.json');
+  assert.equal(JSON.parse(fs.readFileSync(plugin, 'utf8')).version, version);
 });

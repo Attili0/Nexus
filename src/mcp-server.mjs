@@ -1,5 +1,5 @@
 import readline from 'node:readline';
-import { resolveRepoInfo } from './paths.mjs';
+import { resolveRepoInfo, VERSION } from './paths.mjs';
 import {
   deriveSessionId,
   formatCompactMessage,
@@ -715,7 +715,7 @@ export function createMcpHandler({
           },
           serverInfo: {
             name: 'agy-claude-bridge',
-            version: '1.1.0',
+            version: VERSION,
           },
           instructions: 'Nexus Bridge connects sessions within a team (repo), across specific teams (cross-team), or globally (open-team), and coordinates shared PC hardware (GPUs, RAM, CPU, Net, Disk) via bridge_resource. Prefer refs over pasting code.',
         },

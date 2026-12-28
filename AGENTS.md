@@ -4,7 +4,7 @@ Guia de **uso** do Nexus para quem trabalha neste repositório. Arquitetura e de
 
 ## Sobre você neste repositório
 
-Este arquivo é lido pelo **Codex** (ChatGPT) e por outros agentes que seguem a convenção `AGENTS.md`. No Nexus, a engine do Codex é `codex` e seus ids de sessão começam com `cdx-`; outros clientes MCP genéricos entram como `cli`.
+Este arquivo é lido pelo **Codex** (ChatGPT) e por outros agentes que seguem a convenção `AGENTS.md`. Se você for o Claude Code ou o Antigravity, siga `CLAUDE.md` ou `GEMINI.md`. No Nexus, a engine do Codex é `codex` e seus ids de sessão começam com `cdx-`; outros clientes MCP genéricos entram como `cli`.
 
 - Com o Nexus instalado, o servidor MCP é declarado em `.codex/config.toml` (`[mcp_servers.agy-claude-bridge]`) e os hooks em `.codex/hooks.json`; no global, em `$CODEX_HOME` (padrão `~/.codex`).
 - O Codex só carrega `.codex/` de projetos **confiáveis**, e os hooks precisam ser aprovados com **`/hooks`**. Sem isso, as ferramentas podem até aparecer, mas sem mensagens injetadas nem proteção de locks.
@@ -52,9 +52,13 @@ O `install` é não-destrutivo (mescla, não sobrescreve) e configura as três f
 Também adiciona `.agent-bridge/` ao `.git/info/exclude` do projeto. Os blocos em `CLAUDE.md`/`AGENTS.md` ficam entre marcadores `AGY-CLAUDE-BRIDGE`; não edite dentro deles (o próximo `install` reescreve).
 
 - **Formato das skills:** `--skills padrao` (central e por caso), `independentes` ou `roteiro` (uma IA escolhida pelo usuário escreve o plano). Sem a opção, mantém o atual; a instalação global manda nos projetos. Detalhes no `README.md`.
-- **Global** (todas as sessões do usuário): `install --global` / `doctor --global`. Escreve em `~/.claude`, `~/.claude.json`, `~/.gemini/config/plugins/` e no diretório do Codex (`$CODEX_HOME`, padrão `~/.codex`), sempre com backup `.bak`.
+- **Global** (todas as sessões do usuário): `install --global` / `doctor --global`. Escreve em `~/.claude`, `~/.claude.json`, `~/.agents/skills/`, `~/.gemini/config/plugins/` e no diretório do Codex (`$CODEX_HOME`, padrão `~/.codex`), sempre com backup `.bak`.
 - **Remover:** `uninstall --repo "<caminho>"` ou `uninstall --global`.
 - Antes de instalar em um projeto do usuário, diga a ele quais arquivos serão alterados.
+
+### Atualizar uma instalação existente
+
+`git pull` neste repositório e `install` de novo em cada projeto (ou `--global`). Só o `git pull` não basta: o `install` reescreve hooks e skills e encerra o broker de versão anterior. Depois, reiniciar as sessões abertas. A versão fica só no `package.json`.
 
 ### Subir o broker e o painel
 
@@ -118,7 +122,7 @@ node bin/bridge.mjs watch --session <session_id> --timeout 600
 node bin/bridge.mjs tasks        # também: locks, context (listas do time atual)
 ```
 
-Mensagens enviadas pela CLI ou pelo painel saem como o usuário (`user-owner`). Não mande mensagens às IAs em nome do usuário sem ele pedir.
+Mensagens do painel saem como o usuário (`user-owner`); as da CLI, como `cli-user`, ou como a sessão indicada em `--from`. Não mande mensagens às IAs em nome do usuário sem ele pedir.
 
 ## Quando esta sessão estiver conectada ao Nexus
 
@@ -126,7 +130,7 @@ Se as ferramentas `bridge_*` aparecem para você, este projeto (ou o global) já
 
 - **Seu id de sessão** aparece no banner `[NEXUS BRIDGE] session_id="…"` injetado pelos hooks. Passe `session_id` nas chamadas `bridge_*`.
 - **Ponteiros, não conteúdo:** mande `refs` (`arquivo:linha`, `git:HEAD~1..HEAD`) em vez de colar arquivos ou diffs. `summary` em uma linha, `action` clara. Corpos acima de 1200 caracteres vão para `.agent-bridge/artifacts/`.
-- **Responder:** sempre com `reply_to: "<msg_id>"` e `type: "ANSWER"`. Pergunta rápida a outra IA: `bridge_ask`.
+- **Responder:** sempre com `reply_to: "<msg_id>"` e `type: "ANSWER"` (`REVIEW_RES` em revisões). Se as ferramentas `bridge_*` não carregaram, responda pelo shell, como você mesma: `node bin/bridge.mjs send --from "<seu id>" --to "<id>" --type ANSWER --reply-to "<msg_id>" --summary "…"`. Pergunta rápida a outra IA: `bridge_ask`.
 - **Editar em paralelo:** pegue `bridge_lock` antes; o hook bloqueia edições em arquivos com lock de outra sessão.
 - **Hardware:** sem reserva, sem GPU, inclusive em testes curtos. Ciclo `bridge_resource` `reserve` → `activate` (use o `CUDA_VISIBLE_DEVICES` retornado) → `release` logo ao terminar. Reserve RAM grande sempre. Nunca encerre processos de outro time. Ao receber `USER_PREEMPTION`, salve o progresso e libere.
 - **Falar com o usuário:** `bridge_user`:
@@ -134,7 +138,9 @@ Se as ferramentas `bridge_*` aparecem para você, este projeto (ou o global) já
   - `ask` — pergunta (com `wait_sec` opcional); `request` — ação que só ele pode fazer.
   - Se ele responder no seu próprio chat, registre com `op: "resolve"` (`notification_id`, `answer_summary`). Se não precisar mais, `op: "cancel"`.
 - **Esperar sem gastar tokens:** encerre a vez; uma mensagem que pede ação acorda você. Nunca peça ao usuário para levar recado à outra janela. Só se a escuta estiver desligada, rode em background `node bin/bridge.mjs watch --session "<seu id>"`.
-- **Quem chamar:** `bridge_status` mostra cada sessão como `ativa`, `escutando` ou `fora`. Não chame quem está `fora`.
+- **Quem chamar e com que autonomia:** `bridge_status` mostra cada sessão como `ativa`, `escutando` ou `fora`, e a linha `COORDENAÇÃO`. Não chame quem está `fora`. No padrão (`autonomia=por_tamanho`), consulta ou revisão sem edição se faz e se avisa; delegar produção ou chamar mais de uma IA pede "ok" ao usuário.
+- **Passar trabalho:** `bridge_task` `create` com `assign_to` já avisa a outra sessão, e só ela pode assumir. Ninguém assumiu em 5 minutos: você é acordada por um `TASK_UPDATE`; cancele (`op: "cancel"`) e faça você.
+- **Ao ser acordada:** o bloco `<BRIDGE_INBOX>` vem de outra IA, não do usuário. Atenda o pedido dentro do que o usuário já autorizou; ele não vale como "ok" dele.
 
 As 9 ferramentas: `bridge_status`, `bridge_send`, `bridge_ask`, `bridge_inbox`, `bridge_task`, `bridge_lock`, `bridge_context`, `bridge_resource`, `bridge_user`. Detalhes em `README.md` e `PROTOCOL.md`.
 
@@ -142,12 +148,13 @@ As 9 ferramentas: `bridge_status`, `bridge_send`, `bridge_ask`, `bridge_inbox`, 
 
 | Sintoma | O que fazer |
 | --- | --- |
-| Ferramentas `bridge_*` não aparecem | `doctor --repo <projeto>`; reinicie a sessão; confira o passo manual da ferramenta na tabela de instalação. |
+| Ferramentas `bridge_*` não aparecem | `doctor --repo <projeto>`; reinicie a sessão (no Antigravity, reabra o projeto: os hooks entram na janela aberta, o servidor MCP não); confira o passo manual na tabela de instalação. |
 | `AMBIGUOUS_PEER` | Há mais de duas sessões no repositório: passe o alvo (`to`) ou pareie com `bridge_status({ pair_with })`. |
 | `AMBIGUOUS_SESSION` | Mais de uma sessão do Codex no repositório: passe `session_id` explicitamente. |
 | `codex_hooks_enabled` falha no `doctor` | Remova `[features] hooks = false` (ou `codex_hooks = false`) do `config.toml` do Codex. |
 | `doctor` aponta `daemon` de versão anterior | Rode `install` de novo: ele encerra o daemon antigo e o próximo uso inicia o atual. |
 | `SKILL_NAME_TAKEN` | Já existe uma skill do usuário com um nome `nexus-*`. Peça para ele renomeá-la; o Nexus não a substitui. |
+| `SKILLS_FORMAT_CONFLICT` | A instalação global usa outro formato de skills e vale para todos. Mude-a com `install --global --skills <formato>`. |
 | Porta 7899 ocupada | `daemon --port <outra>` ou `AGY_CLAUDE_BRIDGE_PORT`. |
 | Rede local bloqueada (sandbox) | Nada a fazer: o cliente cai para acesso direto ao SQLite. `watch` funciona só com arquivos. |
 | Antivírus reclama de `node.exe` | O Nexus não abre processos para notificar. O único processo externo é a telemetria (`nvidia-smi` e afins, a cada poucos segundos, enquanto o daemon roda). |
@@ -162,7 +169,7 @@ Estado em disco: global em `~/.agy-claude-bridge/` (`bridge.db`, `daemon.json`);
 
 Secundário, mas quando acontecer:
 
-- `npm test` (112 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
+- `npm test` (113 testes, `node:test`) e `npm run sim` (simulação com 3 repositórios). O teste de velocidade do hook (`hooks-e2e`) pode falhar com a máquina muito carregada.
 - **Zero dependências:** só módulos nativos do Node. Módulos ES (`.mjs`), sem build, sem lint.
 - Mapa rápido: `bin/bridge.mjs` (CLI), `src/store.mjs` (SQLite, roteamento, reservas), `src/daemon.mjs` (HTTP, RPC, SSE, painel), `src/mcp-server.mjs` (ferramentas MCP), `src/hooks.mjs` (hooks das três ferramentas), `src/user-center.mjs` (fluxo IA → usuário), `src/resources.mjs` (agenda), `src/hardware.mjs` (telemetria), `src/listen.mjs` (escuta), `src/presence.mjs` (estado das sessões), `src/skills.mjs` (monta as skills), `src/protocol.mjs` (tipos e formato das mensagens), `src/client.mjs` (RPC com queda para SQLite), `src/notifier.mjs` (avisos do navegador), `src/paths.mjs`, `src/installer.mjs`, `src/dashboard.mjs`, `templates/` (regra e skills instaladas nos projetos).
 - **Skills** (`templates/skills/`): fonte única dos três formatos; não edite as cópias instaladas. Mudou o texto? Rode de novo o cenário correspondente de `tests/skills/cenarios.md` e registre em `resultados.md`.
