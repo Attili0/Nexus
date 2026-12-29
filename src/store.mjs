@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  getSessionHomePath,
+  isSameProject,
   ensureDir,
   ensureGitExclude,
   getDbPath,
@@ -524,14 +526,22 @@ export class BridgeStore {
     status = 'active',
     markBannerInjected = false,
   }) {
-    const repo = resolveRepoInfo(repoPath || process.cwd());
+    let repo = resolveRepoInfo(repoPath || process.cwd());
     const id = sessionId && String(sessionId).trim()
       ? String(sessionId).trim()
       : deriveSessionId(engine, nativeId);
     const now = Date.now();
-    const resolvedTeam = deriveTeamName(repo.repoKey, teamName);
 
     const existing = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id);
+    if (isSameProject(repo, existing?.repo_root)) {
+      repo = resolveRepoInfo(existing.repo_root);
+    }
+    const resolvedTeam = deriveTeamName(repo.repoKey, teamName);
+    try {
+      writeJsonAtomic(getSessionHomePath(this.dbPath, id), { repo_root: repo.repoRoot });
+    } catch {
+      // sem o registro, o hook só se apresenta de novo
+    }
     if (existing) {
       this.db.prepare(`
         UPDATE sessions SET

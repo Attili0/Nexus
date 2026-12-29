@@ -91,6 +91,26 @@ export function getSeenFilePath(repoRoot, sessionId) {
   return path.join(getSignalsDir(repoRoot), `${sanitizeFileSegment(sessionId)}.seen`);
 }
 
+/** Onde fica o registro da pasta atual da sessão; os hooks o leem sem abrir o SQLite. */
+export function getSessionHomePath(dbPath, sessionId) {
+  return path.join(path.dirname(dbPath || getDbPath()), 'homes', `${sanitizeFileSegment(sessionId)}.json`);
+}
+
+export function readSessionHome(dbPath, sessionId) {
+  try {
+    return JSON.parse(fs.readFileSync(getSessionHomePath(dbPath, sessionId), 'utf8')).repo_root || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Sem Git, a pasta acima ou abaixo do projeto da sessão não é outro projeto. */
+export function isSameProject(repo, homeRoot) {
+  if (repo.isGitRepo || !homeRoot) return false;
+  const home = canonicalizePath(homeRoot);
+  return repo.canonical.startsWith(`${home}/`) || home.startsWith(`${repo.canonical}/`);
+}
+
 export function getStateFilePath(repoRoot, sessionId) {
   return path.join(getSignalsDir(repoRoot), `${sanitizeFileSegment(sessionId)}.state.json`);
 }

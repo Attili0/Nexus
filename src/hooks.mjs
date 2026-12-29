@@ -3,6 +3,8 @@ import path from 'node:path';
 import {
   getLocksSnapshotPath,
   getSeenFilePath,
+  isSameProject,
+  readSessionHome,
   getWakeFilePath,
   matchesLockPattern,
   resolveRepoInfo,
@@ -106,7 +108,7 @@ export async function runHook({ engine, event, payload = {}, dbPath = null }) {
   try {
     if (engine === 'claude' && name === 'Listen') {
       if (listeningDisabledByEnv()) return { stdout: '', stderr: '', code: 0 };
-      const { sessionId, repo } = claudeStyleContext('claude', payload, process.env.CLAUDE_SESSION_ID || '');
+      const { sessionId, repo } = claudeStyleContext('claude', payload, process.env.CLAUDE_SESSION_ID || '', dbPath);
       const r = await waitForWake({ sessionId, engine, repoRoot: repo.repoRoot, dbPath });
       // Código 2 com asyncRewake: o Claude Code acorda a sessão parada com o texto de stderr.
       return r.reason === 'message' ? { stdout: '', stderr: r.text, code: 2 } : { stdout: '', stderr: '', code: 0 };
@@ -114,7 +116,7 @@ export async function runHook({ engine, event, payload = {}, dbPath = null }) {
     let out = evaluateHook({ engine, event, payload, dbPath });
     if (name === 'Stop' && Object.keys(out).length === 0 && !listeningDisabledByEnv()) {
       if (engine === 'codex') {
-        const { sessionId, repo } = claudeStyleContext('codex', payload, '');
+        const { sessionId, repo } = claudeStyleContext('codex', payload, '', dbPath);
         const r = await waitForWake({ sessionId, engine, repoRoot: repo.repoRoot, dbPath });
         if (r.reason === 'message') out = { decision: 'block', reason: r.text };
       } else if (engine === 'antigravity' && antigravityMayListen(payload)) {
@@ -183,12 +185,19 @@ function antigravityContext(payload) {
   return { nativeId, sessionId, repo: resolveRepoInfo(startDir) };
 }
 
-function claudeStyleContext(engine, payload, nativeIdFallback) {
+/** O cwd acompanha o shell da sessão: passar por uma pasta sem Git do mesmo projeto não a muda de time. */
+function sessionRepo(cwd, sessionId, dbPath) {
+  const repo = resolveRepoInfo(cwd);
+  const home = readSessionHome(dbPath, sessionId);
+  return isSameProject(repo, home) ? resolveRepoInfo(home) : repo;
+}
+
+function claudeStyleContext(engine, payload, nativeIdFallback, dbPath) {
   const nativeId = payload.session_id || nativeIdFallback || '';
   return {
     nativeId,
     sessionId: deriveSessionId(engine, nativeId || null),
-    repo: resolveRepoInfo(payload.cwd || process.cwd()),
+    repo: sessionRepo(payload.cwd || process.cwd(), deriveSessionId(engine, nativeId || null), dbPath),
   };
 }
 
@@ -339,7 +348,7 @@ function codexTargets(payload) {
  * (Claude Code and Codex): hookSpecificOutput.additionalContext, permissionDecision, Stop block.
  */
 function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallback = '', extractTargets }) {
-  const { nativeId, sessionId, repo } = claudeStyleContext(engine, payload, nativeIdFallback);
+  const { nativeId, sessionId, repo } = claudeStyleContext(engine, payload, nativeIdFallback, dbPath);
   const wakePath = getWakeFilePath(repo.repoRoot, sessionId);
   const seenPath = getSeenFilePath(repo.repoRoot, sessionId);
 
@@ -405,7 +414,8 @@ function handleClaudeStyleHook(engine, event, payload, dbPath, { nativeIdFallbac
   // SessionStart / UserPromptSubmit: register session once, deliver any pending messages
   if (event === 'SessionStart' || event === 'UserPromptSubmit') {
     const hasWake = fs.existsSync(wakePath);
-    const hasSeen = fs.existsSync(seenPath);
+    // Já apresentada nesta pasta, mas registrada em outra: apresenta-se de novo e volta ao time.
+    const hasSeen = fs.existsSync(seenPath) && readSessionHome(dbPath, sessionId) === repo.repoRoot;
     if (event === 'UserPromptSubmit' && !hasWake && hasSeen) {
       return {};
     }
@@ -455,7 +465,7 @@ function isAutomaticPrompt(prompt) {
 function buildSessionBanner(self, repo, peers, settings) {
   const peerList = peers.length > 0 ? peers.map((s) => `${formatPeerShort(s)} (${presenceOf(repo.repoRoot, s.id)})`).join(', ') : 'none yet';
   const team = self.team_name || repo.repoKey;
-  return `[NEXUS BRIDGE] session_id="${self.id}" team="${team}" repo="${repo.repoKey}" peers=[${peerList}] ${formatCoordination(settings, { repoRoot: repo.repoRoot })}. Pass session_id="${self.id}" in bridge_* calls; reserve GPU/RAM/heavy CPU/Net via bridge_resource before use.`;
+  return `[NEXUS BRIDGE] session_id="${self.id}" team="${team}" repo="${repo.repoKey}" peers=[${peerList}] ${formatCoordination(settings, { repoRoot: repo.repoRoot })}. Pass session_id="${self.id}" in bridge_* calls; reserve GPU/RAM/heavy CPU/Net via bridge_resource before use. Se não houver ferramentas bridge_* (procure também entre as ferramentas adiadas), esta sessão não carregou o Nexus: avise o usuário para reabrir a conversa (no Antigravity, o projeto); até lá não há como reservar por ele.`;
 }
 
 function writeSeenMarker(seenPath, sessionId, nativeId) {

@@ -599,6 +599,10 @@ export function uninstallGlobal({ homeDir = os.homedir() } = {}) {
   return { scope: 'global', homeDir, ...removalResult(leftovers) };
 }
 
+// Itens que só existem quando o Nexus foi instalado ali (um settings.json do usuário não conta).
+const PROJECT_MARKERS = ['agy_repo_plugin', 'agy_repo_mcp', 'claude_repo_mcp', 'claude_md_protocol', 'codex_mcp'];
+const GLOBAL_MARKERS = ['agy_global_mcp', 'claude_global_mcp', 'codex_mcp'];
+
 /**
  * Validate installation health for a repo (or global home directory).
  */
@@ -653,6 +657,16 @@ export function runDoctor({ repoPath = null, homeDir = os.homedir(), checkGlobal
     checks.push({ ok: hasMd, label: 'claude_md_protocol', detail: hasMd ? 'ok' : `missing bridge block in ${claudeMd}` });
     checks.push(skillsCheck({ repoRootNative: repo.repoRootNative, homeDir }));
     checks.push(...codexChecks(codexRepoPaths(repo.repoRootNative)));
+
+    // Projeto sem nada do Nexus: as sessões dele usam a instalação global, se houver.
+    const installedHere = checks.some((c) => c.ok && PROJECT_MARKERS.includes(c.label));
+    if (!installedHere) {
+      const global = runDoctor({ homeDir, checkGlobal: true });
+      if (global.checks.some((c) => c.ok && GLOBAL_MARKERS.includes(c.label))) {
+        const scope = { ok: true, label: 'scope', detail: `sem instalação em ${repo.repoRoot}; conferida a instalação global, que vale para ele` };
+        return { ok: global.ok, checks: [scope, ...global.checks] };
+      }
+    }
   }
 
   return {
